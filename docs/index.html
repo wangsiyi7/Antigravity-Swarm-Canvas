@@ -3,48 +3,76 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Antigravity Swarm Canvas — Spatial A2A Workspace &amp; 3D Galaxy</title>
+  <title>Swarm Canvas — 空间化 AI 蜂群画布</title>
   <style>
-    @layer tokens, base, components;
+    @layer tokens, base, layout, components, motion;
 
     @layer tokens {
       :root {
         color-scheme: dark;
-        --p-void: oklch(0.03 0.004 260);
-        --p-surface: oklch(0.11 0.01 260 / 0.72);
-        --p-surface-solid: oklch(0.12 0.012 260);
+        interpolate-size: allow-keywords;
+
+        --p-void: oklch(0.04 0.006 260);
+        --p-bg-1: oklch(0.095 0.009 260);
+        --p-bg-2: oklch(0.14 0.012 260);
         --p-ink-0: oklch(0.985 0.002 90);
-        --p-ink-1: oklch(0.8 0.012 256);
-        --p-ink-2: oklch(0.62 0.012 256);
-        --p-border: oklch(0.32 0.014 260 / 0.58);
-        --p-accent: oklch(0.72 0.18 46);
-        --p-font: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
-        --p-mono: ui-monospace, "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+        --p-ink-1: oklch(0.79 0.012 256);
+        --p-ink-2: oklch(0.6 0.014 256);
+        --p-line-0: oklch(0.33 0.014 260 / 0.52);
+        --p-line-1: oklch(0.5 0.02 260 / 0.36);
+        --p-accent: oklch(0.73 0.18 48);
+        --p-mint: oklch(0.76 0.15 162);
+        --p-sky: oklch(0.75 0.145 228);
+        --p-violet: oklch(0.73 0.16 294);
+
+        --s-void: var(--p-void);
+        --s-surface: oklch(0.11 0.01 260 / 0.62);
+        --s-surface-solid: var(--p-bg-1);
+        --s-surface-raised: var(--p-bg-2);
+        --s-ink: var(--p-ink-0);
+        --s-ink-muted: var(--p-ink-1);
+        --s-ink-subtle: var(--p-ink-2);
+        --s-border: var(--p-line-0);
+        --s-border-soft: var(--p-line-1);
+        --s-accent: var(--p-accent);
+        --s-font: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+        --s-mono: ui-monospace, "Cascadia Code", "JetBrains Mono", Consolas, monospace;
       }
-      :root[data-sky="obsidian_nebula"] { --p-accent: oklch(0.74 0.145 225); }
-      :root[data-sky="aurora_jade"] { --p-accent: oklch(0.76 0.15 162); }
-      :root[data-sky="solar_amber"] { --p-accent: oklch(0.79 0.155 76); }
-      :root[data-sky="pulsar_violet"] { --p-accent: oklch(0.73 0.165 296); }
+
+      :root[data-sky="obsidian_nebula"] { --p-accent: oklch(0.75 0.145 225); --s-accent: var(--p-accent); }
+      :root[data-sky="aurora_jade"] { --p-accent: oklch(0.76 0.15 162); --s-accent: var(--p-accent); }
+      :root[data-sky="solar_amber"] { --p-accent: oklch(0.8 0.155 76); --s-accent: var(--p-accent); }
+      :root[data-sky="pulsar_violet"] { --p-accent: oklch(0.74 0.165 296); --s-accent: var(--p-accent); }
     }
 
     @layer base {
       *, *::before, *::after { box-sizing: border-box; }
-      html, body {
+      html {
+        container-type: scroll-state;
+        scroll-behavior: smooth;
+        background: var(--s-void);
+      }
+      body {
         margin: 0;
-        padding: 0;
-        min-height: 100%;
-        background: var(--p-void);
-        color: var(--p-ink-0);
-        font-family: var(--p-font);
-        line-height: 1.55;
+        min-height: 100dvh;
+        background: var(--s-void);
+        color: var(--s-ink);
+        font-family: var(--s-font);
+        line-height: 1.5;
         -webkit-font-smoothing: antialiased;
+        overflow-x: clip;
       }
       a { color: inherit; text-decoration: none; }
-      button { font: inherit; color: inherit; cursor: pointer; background: transparent; border: 0; }
-      button:focus-visible, a:focus-visible { outline: 2px solid var(--p-accent); outline-offset: 2px; }
+      button { font: inherit; color: inherit; cursor: pointer; background: transparent; border: 0; padding: 0; }
+      button:focus-visible, a:focus-visible, summary:focus-visible {
+        outline: 2px solid var(--s-accent);
+        outline-offset: 2px;
+      }
+      :target { scroll-margin-top: 4.5rem; }
+      .tabular { font-variant-numeric: tabular-nums; }
     }
 
-    @layer components {
+    @layer layout {
       #galaxy-canvas {
         position: fixed;
         inset: 0;
@@ -54,168 +82,583 @@
         pointer-events: none;
       }
 
-      .page-wrap {
+      .top-bar {
+        position: sticky;
+        top: 0;
+        z-index: 20;
+        height: 52px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 0 clamp(16px, 4vw, 40px);
+        background: oklch(0.06 0.008 260 / 0.58);
+        border-bottom: 1px solid oklch(0.28 0.012 260 / 0.35);
+        backdrop-filter: blur(16px);
+        transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+      }
+      @container scroll-state((scrolled: bottom) and (scrollable: top)) {
+        .top-bar { transform: translateY(-100%); }
+      }
+      .top-bar.is-hidden:not(:focus-within) { transform: translateY(-100%); }
+      .top-bar:focus-within { transform: none; }
+
+      .hero {
+        position: relative;
+        z-index: 1;
+        min-height: calc(100dvh - 52px);
+        max-width: 1120px;
+        margin: 0 auto;
+        padding: clamp(48px, 10vh, 112px) clamp(20px, 4vw, 40px) 64px;
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        align-items: flex-start;
+      }
+
+      .section {
         position: relative;
         z-index: 1;
         max-width: 1120px;
         margin: 0 auto;
-        padding: 20px 24px 80px;
+        padding: clamp(40px, 7vh, 84px) clamp(20px, 4vw, 40px);
       }
 
-      .nav {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 16px;
-        padding: 10px 14px;
-        border-radius: 999px;
-        background: var(--p-surface);
-        border: 1px solid var(--p-border);
-        backdrop-filter: blur(14px);
+      .metrics-grid {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 12px;
       }
-      .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 14px; letter-spacing: 0.01em; }
-      .brand-dot { width: 10px; height: 10px; border-radius: 999px; background: var(--p-accent); box-shadow: 0 0 12px var(--p-accent); }
-      .nav-links { display: flex; align-items: center; gap: 14px; font-size: 13px; color: var(--p-ink-1); flex-wrap: wrap; }
-      .nav-links a:hover { color: var(--p-ink-0); }
-      .nav-cta {
-        padding: 6px 14px;
+      @media (max-width: 820px) {
+        .metrics-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      }
+      @media (max-width: 460px) {
+        .metrics-grid { grid-template-columns: 1fr; }
+      }
+
+      .footer {
+        position: relative;
+        z-index: 1;
+        max-width: 1120px;
+        margin: 0 auto;
+        padding: 20px clamp(20px, 4vw, 40px) 48px;
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+        border-top: 1px solid oklch(0.28 0.012 260 / 0.42);
+      }
+    }
+
+    @layer components {
+      .brand {
+        display: inline-flex;
+        align-items: center;
+        gap: 9px;
+        font-size: 13.5px;
+        font-weight: 660;
+        letter-spacing: -0.01em;
+      }
+      .brand-mark {
+        width: 22px;
+        height: 22px;
+        color: var(--s-accent);
+        filter: drop-shadow(0 0 8px color-mix(in oklch, var(--s-accent) 45%, transparent));
+      }
+
+      .nav-actions {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .nav-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        height: 30px;
+        padding: 0 11px;
         border-radius: 999px;
         font-size: 12.5px;
-        font-weight: 650;
-        background: var(--p-accent);
-        color: var(--p-void);
-        transition: filter 150ms ease, transform 150ms ease;
+        font-weight: 560;
+        color: var(--s-ink-muted);
+        border: 1px solid transparent;
+        transition: color 140ms ease, background-color 140ms ease, border-color 140ms ease;
       }
-      .nav-cta:hover { filter: brightness(1.08); transform: translateY(-1px); }
+      .nav-btn:hover {
+        color: var(--s-ink);
+        background: oklch(0.22 0.014 260 / 0.45);
+        border-color: var(--s-border);
+      }
+      .nav-btn.is-primary {
+        color: var(--s-void);
+        background: var(--s-accent);
+        font-weight: 660;
+        padding: 0 14px;
+      }
+      .nav-btn.is-primary:hover {
+        color: var(--s-void);
+        background: color-mix(in oklch, var(--s-accent) 90%, var(--p-ink-0));
+        border-color: transparent;
+      }
+      .swatch-dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 999px;
+        background: var(--s-accent);
+        box-shadow: 0 0 8px var(--s-accent);
+      }
 
-      .hero {
-        padding: 96px 0 56px;
-        max-width: 720px;
-      }
+      /* Hero Typography */
       .kicker {
+        font-family: var(--s-mono);
+        font-size: 11px;
+        letter-spacing: 0.14em;
+        color: var(--s-accent);
+        margin-bottom: 18px;
+      }
+      .hero-title {
+        margin: 0 0 16px;
+        font-size: clamp(2.5rem, 5.8vw, 4.65rem);
+        font-weight: 700;
+        line-height: 1.06;
+        letter-spacing: -0.032em;
+        text-wrap: balance;
+        max-width: 14ch;
+      }
+      .hero-lead {
+        margin: 0 0 34px;
+        font-size: clamp(1rem, 1.4vw, 1.15rem);
+        color: var(--s-ink-muted);
+        text-wrap: pretty;
+        max-width: 38ch;
+      }
+      .hero-actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 10px;
+      }
+      .cta-primary {
         display: inline-flex;
         align-items: center;
         gap: 8px;
-        padding: 4px 11px;
+        height: 42px;
+        padding: 0 22px;
         border-radius: 999px;
-        border: 1px solid color-mix(in oklch, var(--p-accent) 45%, transparent);
-        background: color-mix(in oklch, var(--p-accent) 12%, transparent);
-        color: var(--p-accent);
-        font-size: 11.5px;
-        font-family: var(--p-mono);
-        margin-bottom: 18px;
+        font-size: 14px;
+        font-weight: 660;
+        color: var(--s-void);
+        background: var(--s-accent);
+        box-shadow: 0 0 28px color-mix(in oklch, var(--s-accent) 32%, transparent);
+        transition: transform 150ms ease, filter 150ms ease;
       }
-      h1 {
-        margin: 0 0 16px;
-        font-size: clamp(34px, 5vw, 56px);
-        line-height: 1.08;
-        letter-spacing: -0.025em;
+      .cta-primary:hover { transform: translateY(-1px); filter: brightness(1.08); }
+      .cta-ghost {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        height: 42px;
+        padding: 0 18px;
+        border-radius: 999px;
+        font-size: 13.5px;
+        font-weight: 560;
+        color: var(--s-ink);
+        border: 1px solid var(--s-border);
+        background: var(--s-surface);
+        backdrop-filter: blur(12px);
+        transition: border-color 150ms ease, background-color 150ms ease;
       }
-      .lead {
-        margin: 0 0 28px;
-        font-size: 16.5px;
-        color: var(--p-ink-1);
-        max-width: 620px;
-      }
+      .cta-ghost:hover { border-color: var(--s-border-soft); background: oklch(0.18 0.014 260 / 0.65); }
 
-      .live-controls {
+      /* Live Interactive Mini Canvas Stage */
+      .stage-head {
         display: flex;
+        align-items: baseline;
+        justify-content: space-between;
         flex-wrap: wrap;
         gap: 10px;
-        margin-bottom: 32px;
+        margin-bottom: 14px;
       }
-      .ctrl-group {
+      .stage-label {
+        font-family: var(--s-mono);
+        font-size: 11px;
+        letter-spacing: 0.12em;
+        color: var(--s-ink-subtle);
+      }
+      .stage-hint {
+        font-size: 12px;
+        color: var(--s-ink-subtle);
+      }
+
+      .stage-frame {
+        position: relative;
+        height: clamp(430px, 60vh, 540px);
+        border-radius: 20px;
+        border: 1px solid var(--s-border);
+        background: oklch(0.065 0.008 260 / 0.56);
+        backdrop-filter: blur(16px);
+        box-shadow: 0 24px 64px oklch(0.02 0.01 260 / 0.68), inset 0 1px 0 oklch(1 0 0 / 0.06);
+        overflow: hidden;
+        user-select: none;
+        touch-action: none;
+      }
+      .stage-frame::before {
+        content: "";
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        background-image: radial-gradient(circle at 1px 1px, oklch(0.7 0.03 256 / 0.14) 1px, transparent 0);
+        background-size: 26px 26px;
+      }
+      .stage-edges {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        pointer-events: none;
+        z-index: 1;
+      }
+      .stage-edge {
+        fill: none;
+        stroke-width: 1.75px;
+        stroke-linecap: round;
+        opacity: 0.72;
+      }
+      .stage-nodes {
+        position: absolute;
+        inset: 0;
+        z-index: 2;
+      }
+
+      .demo-node {
+        position: absolute;
+        width: 186px;
+        padding: 11px 13px;
+        border-radius: 12px;
+        background: oklch(0.115 0.012 260 / 0.86);
+        border: 1px solid var(--s-border);
+        box-shadow: 0 10px 26px oklch(0.02 0.01 260 / 0.5);
+        backdrop-filter: blur(10px);
+        cursor: grab;
+        transition: border-color 150ms ease, box-shadow 150ms ease;
+      }
+      .demo-node:hover {
+        border-color: color-mix(in oklch, var(--s-accent) 68%, transparent);
+        box-shadow: 0 14px 32px oklch(0.02 0.01 260 / 0.65);
+      }
+      .demo-node.is-dragging {
+        cursor: grabbing;
+        z-index: 10;
+        border-color: var(--s-accent);
+      }
+      .dn-meta {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-family: var(--s-mono);
+        font-size: 10px;
+        color: var(--s-ink-subtle);
+        margin-bottom: 6px;
+      }
+      .dn-tag {
+        padding: 1px 6px;
+        border-radius: 999px;
+        font-size: 9.5px;
+        font-weight: 700;
+        color: var(--dn-col, var(--s-accent));
+        background: color-mix(in oklch, var(--dn-col, var(--s-accent)) 14%, transparent);
+        border: 1px solid color-mix(in oklch, var(--dn-col, var(--s-accent)) 40%, transparent);
+      }
+      .dn-title {
+        font-size: 12.5px;
+        font-weight: 620;
+        color: var(--s-ink);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      /* Floating Excalidraw Pill inside Stage */
+      .stage-dock {
+        position: absolute;
+        left: 50%;
+        bottom: 14px;
+        translate: -50% 0;
+        z-index: 8;
         display: inline-flex;
         align-items: center;
         gap: 4px;
         padding: 4px;
-        border-radius: 12px;
-        background: var(--p-surface);
-        border: 1px solid var(--p-border);
-        backdrop-filter: blur(12px);
+        border-radius: 999px;
+        background: oklch(0.1 0.01 260 / 0.88);
+        border: 1px solid var(--s-border-soft);
+        backdrop-filter: blur(16px);
+        box-shadow: 0 12px 28px oklch(0.02 0.01 260 / 0.65);
+        max-width: calc(100% - 20px);
+        overflow-x: auto;
       }
-      .ctrl-btn {
-        padding: 6px 11px;
-        border-radius: 8px;
-        font-size: 12px;
-        color: var(--p-ink-1);
-        transition: background-color 140ms ease, color 140ms ease;
+      .dock-tab {
+        height: 28px;
+        padding: 0 11px;
+        border-radius: 999px;
+        font-size: 11.5px;
+        font-weight: 560;
+        color: var(--s-ink-muted);
+        white-space: nowrap;
+        transition: color 140ms ease, background-color 140ms ease;
       }
-      .ctrl-btn:hover { color: var(--p-ink-0); }
-      .ctrl-btn.is-active {
-        color: var(--p-ink-0);
-        background: color-mix(in oklch, var(--p-accent) 24%, transparent);
-        box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--p-accent) 55%, transparent);
+      .dock-tab:hover { color: var(--s-ink); }
+      .dock-tab.is-active {
+        color: var(--s-ink);
+        background: color-mix(in oklch, var(--s-accent) 24%, transparent);
+        box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--s-accent) 52%, transparent);
+      }
+      .dock-sep { width: 1px; height: 16px; background: var(--s-border); flex-shrink: 0; }
+      .dock-add {
+        height: 28px;
+        padding: 0 12px;
+        border-radius: 999px;
+        font-size: 11.5px;
+        font-weight: 660;
+        color: var(--s-void);
+        background: var(--s-accent);
+        white-space: nowrap;
       }
 
-      .install-card {
-        padding: 18px 20px;
+      /* 4-Card Minimal Metrics Strip */
+      .metric-card {
+        padding: 20px 20px 22px;
         border-radius: 16px;
-        background: var(--p-surface);
-        border: 1px solid var(--p-border);
-        backdrop-filter: blur(14px);
-        max-width: 780px;
+        border: 1px solid var(--s-border);
+        background: var(--s-surface);
+        backdrop-filter: blur(12px);
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
       }
-      .install-tabs { display: flex; gap: 6px; margin-bottom: 12px; }
-      .cmd-box {
+      .metric-idx {
+        font-family: var(--s-mono);
+        font-size: 10.5px;
+        color: var(--s-accent);
+      }
+      .metric-val {
+        font-size: 22px;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+      }
+      .metric-sub {
+        font-size: 12.5px;
+        color: var(--s-ink-muted);
+      }
+
+      /* Minimal Details Disclosure & Footer */
+      .footer-details {
+        border: 1px solid var(--s-border);
+        border-radius: 12px;
+        background: var(--s-surface);
+        backdrop-filter: blur(10px);
+        overflow: hidden;
+      }
+      .footer-details summary {
+        list-style: none;
+        padding: 11px 16px;
+        font-size: 12.5px;
+        font-weight: 560;
+        color: var(--s-ink-muted);
+        cursor: pointer;
         display: flex;
         align-items: center;
         justify-content: space-between;
-        gap: 12px;
-        padding: 12px 14px;
-        border-radius: 10px;
-        background: oklch(0.05 0.006 260 / 0.88);
-        border: 1px solid var(--p-border);
-        font-family: var(--p-mono);
-        font-size: 12.5px;
-        color: var(--p-ink-0);
-        overflow-x: auto;
       }
-      .copy-btn {
-        flex-shrink: 0;
-        padding: 5px 11px;
-        border-radius: 7px;
-        font-size: 11.5px;
-        font-weight: 600;
-        border: 1px solid color-mix(in oklch, var(--p-accent) 55%, transparent);
-        background: color-mix(in oklch, var(--p-accent) 18%, transparent);
-        color: var(--p-ink-0);
-        transition: background-color 140ms ease;
-      }
-      .copy-btn:hover { background: color-mix(in oklch, var(--p-accent) 30%, transparent); }
-
-      .section { margin-top: 56px; }
-      .sec-title { margin: 0 0 6px; font-size: 22px; letter-spacing: -0.015em; }
-      .sec-sub { margin: 0 0 20px; color: var(--p-ink-2); font-size: 14px; }
-
-      .grid-3 {
-        display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-        gap: 14px;
-      }
-      .card {
-        padding: 18px 20px;
-        border-radius: 14px;
-        background: var(--p-surface);
-        border: 1px solid var(--p-border);
-        backdrop-filter: blur(12px);
-        transition: border-color 160ms ease, transform 160ms ease;
-      }
-      .card:hover { border-color: color-mix(in oklch, var(--p-accent) 55%, transparent); transform: translateY(-2px); }
-      .card-num { font-family: var(--p-mono); font-size: 11px; color: var(--p-accent); margin-bottom: 6px; }
-      .card h3 { margin: 0 0 6px; font-size: 15.5px; }
-      .card p { margin: 0; font-size: 13px; color: var(--p-ink-1); }
-
-      footer {
-        margin-top: 64px;
-        padding-top: 20px;
-        border-top: 1px solid var(--p-border);
+      .footer-details summary::-webkit-details-marker { display: none; }
+      .footer-details summary:hover { color: var(--s-ink); }
+      .footer-links {
+        padding: 0 16px 14px;
         display: flex;
         flex-wrap: wrap;
-        justify-content: space-between;
-        gap: 12px;
+        gap: 10px 22px;
         font-size: 12.5px;
-        color: var(--p-ink-2);
+        color: var(--s-ink-muted);
+      }
+      .footer-links a:hover { color: var(--s-accent); }
+      .footer-meta {
+        display: flex;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 8px;
+        font-size: 12px;
+        color: var(--s-ink-subtle);
+      }
+
+      /* Popover: Galaxy & Skin Control (Native Top Layer) */
+      #sky-panel {
+        width: 248px;
+        padding: 14px;
+        border-radius: 16px;
+        border: 1px solid var(--s-border-soft);
+        background: oklch(0.105 0.012 260 / 0.94);
+        color: var(--s-ink);
+        backdrop-filter: blur(18px);
+        box-shadow: 0 22px 54px oklch(0.02 0.01 260 / 0.72);
+      }
+      #sky-panel:is(:popover-open, .\:popover-open) { display: block; }
+      @supports (position-anchor: --x) {
+        @supports (position-area: block-end) {
+          #sky-panel {
+            inset: auto;
+            margin: 8px 0 0;
+            position-area: block-end span-inline-start;
+            position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+          }
+        }
+      }
+      @supports not selector(:popover-open) {
+        #sky-panel:not(.\:popover-open) { display: none; }
+      }
+      .pop-label {
+        font-family: var(--s-mono);
+        font-size: 10px;
+        letter-spacing: 0.1em;
+        color: var(--s-ink-subtle);
+        margin-bottom: 8px;
+      }
+      .pop-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 6px;
+      }
+      .pop-grid.is-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .pop-chip {
+        height: 30px;
+        padding: 0 8px;
+        border-radius: 8px;
+        font-size: 11.5px;
+        color: var(--s-ink-muted);
+        border: 1px solid var(--s-border);
+        background: oklch(0.06 0.008 260 / 0.8);
+        transition: border-color 140ms ease, color 140ms ease, background-color 140ms ease;
+      }
+      .pop-chip:hover { color: var(--s-ink); border-color: var(--s-border-soft); }
+      .pop-chip.is-active {
+        color: var(--s-ink);
+        border-color: var(--s-accent);
+        background: color-mix(in oklch, var(--s-accent) 18%, transparent);
+      }
+      .pop-chip.is-wide { grid-column: 1 / -1; }
+
+      /* Native Light-Dismiss Install Dialog */
+      dialog#dlg-install {
+        width: min(560px, 92vw);
+        padding: 0;
+        border-radius: 18px;
+        border: 1px solid var(--s-border-soft);
+        background: oklch(0.105 0.012 260 / 0.96);
+        color: var(--s-ink);
+        box-shadow: 0 30px 76px oklch(0.02 0.01 260 / 0.78);
+        opacity: 0;
+        transition-property: opacity, transform, display, overlay;
+        transition-duration: 240ms;
+        transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+        transition-behavior: allow-discrete;
+      }
+      dialog#dlg-install::backdrop {
+        background-color: oklch(0.02 0.006 260 / 0);
+        backdrop-filter: blur(6px);
+        transition-property: background-color, display, overlay;
+        transition-duration: 240ms;
+        transition-timing-function: ease-out;
+        transition-behavior: allow-discrete;
+      }
+      :is(dialog#dlg-install[open]):where(:not([data-closing])) {
+        opacity: 1;
+        @starting-style { opacity: 0; }
+        &::backdrop {
+          background-color: oklch(0.02 0.006 260 / 0.68);
+          @starting-style { background-color: oklch(0.02 0.006 260 / 0); }
+        }
+      }
+      .dlg-inner { padding: 20px; display: flex; flex-direction: column; gap: 14px; }
+      .dlg-head { display: flex; align-items: center; justify-content: space-between; }
+      .dlg-head h2 { margin: 0; font-size: 16px; font-weight: 660; }
+      .dlg-close {
+        width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center;
+        color: var(--s-ink-muted); font-size: 18px;
+        transition: background-color 140ms ease, color 140ms ease;
+      }
+      .dlg-close:hover { background: var(--s-surface-raised); color: var(--s-ink); }
+      .os-tabs {
+        display: grid; grid-template-columns: 1fr 1fr; gap: 4px;
+        padding: 3px; border-radius: 10px; background: var(--p-void); border: 1px solid var(--s-border);
+      }
+      .os-tab {
+        height: 30px; border-radius: 7px; font-size: 12px; color: var(--s-ink-muted);
+        transition: background-color 140ms ease, color 140ms ease;
+      }
+      .os-tab.is-active { background: var(--s-surface-raised); color: var(--s-ink); font-weight: 620; }
+      .cmd-box {
+        display: flex; align-items: center; justify-content: space-between; gap: 10px;
+        padding: 12px 14px; border-radius: 12px; background: var(--p-void); border: 1px solid var(--s-border);
+        font-family: var(--s-mono); font-size: 12px; color: var(--s-ink); overflow-x: auto;
+      }
+      .copy-btn {
+        flex-shrink: 0; height: 28px; padding: 0 12px; border-radius: 7px;
+        font-size: 11.5px; font-weight: 650;
+        background: var(--s-accent); color: var(--s-void);
+        transition: filter 140ms ease;
+      }
+      .copy-btn:hover { filter: brightness(1.08); }
+      .dlg-foot-note { font-size: 12px; color: var(--s-ink-subtle); }
+    }
+
+    @layer motion {
+      @media (prefers-reduced-motion: no-preference) {
+        .stage-edge.is-flow {
+          stroke-dasharray: 7 7;
+          animation: edge-dash 1.8s linear infinite;
+        }
+        @keyframes edge-dash {
+          from { stroke-dashoffset: 28; }
+          to { stroke-dashoffset: 0; }
+        }
+
+        :is(dialog#dlg-install[open]):where(:not([data-closing])) {
+          transform: scale(1);
+          @starting-style { transform: scale(0.95); }
+        }
+        dialog#dlg-install { transform: scale(0.96); }
+
+        #sky-panel {
+          opacity: 0;
+          transform: translateY(-4px);
+          transition-property: opacity, transform, display, overlay;
+          transition-duration: 180ms;
+          transition-timing-function: ease-out;
+          transition-behavior: allow-discrete;
+        }
+        #sky-panel:is(:popover-open, .\:popover-open) {
+          opacity: 1;
+          transform: translateY(0);
+          @starting-style { opacity: 0; transform: translateY(-6px); }
+        }
+
+        @supports (animation-timeline: view()) {
+          @supports (animation-range: entry) {
+            @keyframes rise-in {
+              from { opacity: 0; translate: 0 22px; }
+              to { opacity: 1; translate: 0 0; }
+            }
+            .reveal {
+              animation: rise-in auto linear both;
+              animation-timeline: view();
+              animation-range: entry 0% entry 85%;
+            }
+          }
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        dialog#dlg-install { transition-duration: 100ms; }
+        ::view-transition-group(*),
+        ::view-transition-old(*),
+        ::view-transition-new(*) { animation: none !important; }
       }
     }
   </style>
@@ -223,145 +666,246 @@
 <body>
   <canvas id="galaxy-canvas" aria-hidden="true"></canvas>
 
-  <div class="page-wrap">
-    <nav class="nav" aria-label="Primary navigation">
-      <div class="brand">
-        <span class="brand-dot" aria-hidden="true"></span>
-        <span>Antigravity Swarm Canvas</span>
-      </div>
-      <div class="nav-links">
-        <a href="#features">核心特性</a>
-        <a href="#install">极速部署</a>
-        <a href="#diy">DIY &amp; 多端适配</a>
-        <a class="nav-cta" href="https://github.com/wangsiyi7/Antigravity-Swarm-Canvas">GitHub Repo</a>
-      </div>
+  <header class="top-bar">
+    <a class="brand" href="#top" aria-label="Swarm Canvas home">
+      <svg class="brand-mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+        <circle cx="5" cy="7" r="2"></circle>
+        <circle cx="19" cy="6" r="2"></circle>
+        <circle cx="12" cy="12" r="2.6"></circle>
+        <circle cx="7" cy="19" r="1.8"></circle>
+        <circle cx="18" cy="18" r="1.8"></circle>
+        <path d="M7 8l3 2.4M17 7.4L14.2 10M10.4 14.3L8.3 17.2M13.9 14l2.7 2.5" stroke-linecap="round"></path>
+      </svg>
+      <span>Swarm Canvas</span>
+    </a>
+    <nav class="nav-actions" aria-label="Top controls">
+      <button type="button" class="nav-btn" popovertarget="sky-panel">
+        <span class="swatch-dot" aria-hidden="true"></span>
+        <span>星系</span>
+      </button>
+      <button type="button" class="nav-btn is-primary" commandfor="dlg-install" command="show-modal">安装</button>
+      <a class="nav-btn" href="https://github.com/wangsiyi7/Antigravity-Swarm-Canvas" aria-label="GitHub repository">GitHub</a>
     </nav>
+  </header>
 
-    <header class="hero">
-      <div class="kicker">MCP APP · v4.1 · ZERO EXTERNAL ASSETS</div>
-      <h1>把你的全部 AI 对话，<br />重构为旋转的 3D 星系画布。</h1>
-      <p class="lead">
-        告别臃肿扁平的左侧对话列表。Antigravity Swarm Canvas 将项目化作可拖拽星域，将对话化作 A2A 节点，融合 Excalidraw 级工具体验、对称新建任务/空白会话、原生 /swarm 蜂巢看板与零依赖 3D 旋涡星系背景引擎。
-      </p>
-
-      <div class="live-controls" aria-label="Live galaxy preview controls">
-        <div class="ctrl-group" role="group" aria-label="星空皮肤">
-          <button type="button" class="ctrl-btn is-active" data-sky="nebulapkm_void">知识星云</button>
-          <button type="button" class="ctrl-btn" data-sky="obsidian_nebula">深空星云</button>
-          <button type="button" class="ctrl-btn" data-sky="aurora_jade">极光翡翠</button>
-          <button type="button" class="ctrl-btn" data-sky="solar_amber">琥珀星尘</button>
-          <button type="button" class="ctrl-btn" data-sky="pulsar_violet">脉冲星紫</button>
-        </div>
-        <div class="ctrl-group" role="group" aria-label="星系形态">
-          <button type="button" class="ctrl-btn is-active" data-galaxy="spiral">旋涡星系</button>
-          <button type="button" class="ctrl-btn" data-galaxy="horizon">银河地平线</button>
-          <button type="button" class="ctrl-btn" data-galaxy="deepfield">纯粹深空</button>
-        </div>
-      </div>
-
-      <section id="install" class="install-card" aria-label="One-line install">
-        <div class="install-tabs" role="tablist">
-          <button type="button" class="ctrl-btn is-active" role="tab" aria-selected="true" data-os="win">Windows PowerShell</button>
-          <button type="button" class="ctrl-btn" role="tab" aria-selected="false" data-os="unix">macOS / Linux</button>
-        </div>
-        <div class="cmd-box">
-          <code id="install-cmd">irm https://raw.githubusercontent.com/wangsiyi7/Antigravity-Swarm-Canvas/main/scripts/install.ps1 | iex</code>
-          <button type="button" id="btn-copy" class="copy-btn">复制命令</button>
-        </div>
-      </section>
-    </header>
-
-    <section id="features" class="section">
-      <h2 class="sec-title">核心能力矩阵</h2>
-      <p class="sec-sub">所有可视化逻辑打包为单个自包含 HTML（&lt; 600 KiB），严守 MCP App CSP 与 3 个模型可见工具红线。</p>
-      <div class="grid-3">
-        <article class="card">
-          <div class="card-num">01 / SPATIAL LAYOUT</div>
-          <h3>6 大零重叠空间布局</h3>
-          <p>项目星域、蜂巢图、通信图、执行空间、S1–S4 分层泳道、业务域聚类。内置两阶段确定性防重叠求解器，即使叠加旧坐标也保证 0 节点与 0 星域碰撞。</p>
-        </article>
-        <article class="card">
-          <div class="card-num">02 / 3D GALAXY ENGINE</div>
-          <h3>零依赖 3D 旋涡星系</h3>
-          <p>离屏预烘焙径向精灵纹理 + 1,356 颗粒子开普勒差动自转，支持暗尘埃带、粉紫 H-II 亮结、400 颗视差背景星与 30fps 智能节流。</p>
-        </article>
-        <article class="card">
-          <div class="card-num">03 / EXCALIDRAW UX</div>
-          <h3>Excalidraw 级工具体系</h3>
-          <p>顶部编号浮动工具栏（1–6）、工具锁（Q）、双向 Undo/Redo、右键上下文菜单、多选串联、空间便签（可一键转为对话任务）与快捷键速查表（?）。</p>
-        </article>
-        <article class="card">
-          <div class="card-num">04 / SYMMETRIC CREATE</div>
-          <h3>新建任务与 0-Token 空白对话</h3>
-          <p>完整对称 Antigravity CreateConversation API，支持双击空白、星域加号、印章工具或快捷键 N 直接落点创建真实任务或空白空闲节点。</p>
-        </article>
-        <article class="card">
-          <div class="card-num">05 / NATIVE SWARM</div>
-          <h3>原生 /swarm 蜂巢看板</h3>
-          <p>直接读取本地原生蜂群 plan.json / board.jsonl / members.json，提供像素蜂精灵、Overview / Hive+Mentions 双图时间线回放。</p>
-        </article>
-        <article class="card">
-          <div class="card-num">06 / HOST BRIDGE</div>
-          <h3>官方合规双通道桥接</h3>
-          <p>无 LS 环境变量时自动无缝切换官方 app.sendMessage(target: "new")、agy -p CLI 与审计级 ls-bridge.mjs 桥接脚本，零进程探测、零硬编码凭证。</p>
-        </article>
-      </div>
-    </section>
-
-    <section id="diy" class="section">
-      <h2 class="sec-title">高度 DIY 定制与多 CLI 兼容</h2>
-      <p class="sec-sub">通过 canvas.config.json 零改代码定制分层、业务域与语义词库，并预置 Codex / Claude Code 统一适配器骨架。</p>
-      <div class="grid-3">
-        <article class="card">
-          <div class="card-num">DIY / CONFIG</div>
-          <h3>canvas.config.json 热定制</h3>
-          <p>自定义 S1–S4 分层、业务域正则规则、自动连线关键词库、默认星系皮肤与多 CLI 适配器开关。</p>
-        </article>
-        <article class="card">
-          <div class="card-num">MULTI-CLI / CODEX</div>
-          <h3>OpenAI Codex CLI 适配骨架</h3>
-          <p>解析 ~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl（session_meta / response_item / event_msg）并映射至统一 CanonicalSession。</p>
-        </article>
-        <article class="card">
-          <div class="card-num">MULTI-CLI / CLAUDE</div>
-          <h3>Claude Code 适配骨架</h3>
-          <p>解析 ~/.claude/projects/&lt;encoded-cwd&gt;/*.jsonl 的 parentUuid 树形分支与 token usage，天然兼容画布父子血缘连线。</p>
-        </article>
-      </div>
-    </section>
-
-    <footer>
-      <span>MIT License · Antigravity Swarm Canvas v4.1</span>
-      <span><a href="https://github.com/wangsiyi7/Antigravity-Swarm-Canvas/blob/main/AGENTS.md">AGENTS.md</a> · <a href="https://github.com/wangsiyi7/Antigravity-Swarm-Canvas/blob/main/docs/DIY_CUSTOMIZATION.md">DIY 指南</a> · <a href="https://github.com/wangsiyi7/Antigravity-Swarm-Canvas/blob/main/docs/ADAPTERS_SPEC.md">多 CLI 适配规范</a></span>
-    </footer>
+  <div id="sky-panel" popover="auto" aria-label="星系皮肤与形态">
+    <div class="pop-label">SKY SKIN</div>
+    <div class="pop-grid">
+      <button type="button" class="pop-chip is-active" data-sky="nebulapkm_void">知识星云</button>
+      <button type="button" class="pop-chip" data-sky="obsidian_nebula">深空星云</button>
+      <button type="button" class="pop-chip" data-sky="aurora_jade">极光翡翠</button>
+      <button type="button" class="pop-chip" data-sky="solar_amber">琥珀星尘</button>
+      <button type="button" class="pop-chip is-wide" data-sky="pulsar_violet">脉冲星紫</button>
+    </div>
+    <div class="pop-label" style="margin-top:12px;">GALAXY MODE</div>
+    <div class="pop-grid is-3">
+      <button type="button" class="pop-chip is-active" data-galaxy="spiral">旋涡</button>
+      <button type="button" class="pop-chip" data-galaxy="horizon">地平线</button>
+      <button type="button" class="pop-chip" data-galaxy="deepfield">深空</button>
+    </div>
   </div>
+
+  <main id="top">
+    <section class="hero" aria-label="Overview">
+      <div class="kicker">ANTIGRAVITY MCP APP · v4.1</div>
+      <h1 class="hero-title">空间化 AI 蜂群画布</h1>
+      <p class="hero-lead">在 3D 星系中编排、连线并孵化你的全部对话。</p>
+      <div class="hero-actions">
+        <button type="button" class="cta-primary" commandfor="dlg-install" command="show-modal">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+            <path d="M12 4v12m0 0l-4-4m4 4l4-4M5 20h14" stroke-linecap="round" stroke-linejoin="round"></path>
+          </svg>
+          <span>一键安装</span>
+        </button>
+        <a class="cta-ghost" href="#playground">
+          <span>交互体验</span>
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M12 5v14m0 0l-5-5m5 5l5-5" stroke-linecap="round" stroke-linejoin="round"></path>
+          </svg>
+        </a>
+        <button type="button" id="btn-toggle-motion" class="cta-ghost">暂停星系</button>
+      </div>
+    </section>
+
+    <section id="playground" class="section reveal" aria-label="Interactive canvas preview">
+      <div class="stage-head">
+        <span class="stage-label">INTERACTIVE PREVIEW</span>
+        <span class="stage-hint">拖动节点 · 切换布局 · 双击空白新建</span>
+      </div>
+      <div id="stage-frame" class="stage-frame">
+        <svg id="stage-edges" class="stage-edges" aria-hidden="true"></svg>
+        <div id="stage-nodes" class="stage-nodes"></div>
+        <div class="stage-dock" role="group" aria-label="Preview layout switcher">
+          <button type="button" class="dock-tab is-active" data-layout="zones">项目星域</button>
+          <button type="button" class="dock-tab" data-layout="hive">蜂巢图</button>
+          <button type="button" class="dock-tab" data-layout="mentions">通信图</button>
+          <button type="button" class="dock-tab" data-layout="lanes">执行空间</button>
+          <span class="dock-sep" aria-hidden="true"></span>
+          <button type="button" id="btn-demo-add" class="dock-add">+ 新建节点</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" aria-label="Core specs">
+      <div class="metrics-grid">
+        <article class="metric-card reveal">
+          <span class="metric-idx">01</span>
+          <strong class="metric-val tabular">0 重叠</strong>
+          <span class="metric-sub">6 大布局 · 两阶段求解</span>
+        </article>
+        <article class="metric-card reveal">
+          <span class="metric-idx">02</span>
+          <strong class="metric-val tabular">1–6 键</strong>
+          <span class="metric-sub">Excalidraw 工具与便签</span>
+        </article>
+        <article class="metric-card reveal">
+          <span class="metric-idx">03</span>
+          <strong class="metric-val">原生 /swarm</strong>
+          <span class="metric-sub">蜂巢双图与 #seq 回放</span>
+        </article>
+        <article class="metric-card reveal">
+          <span class="metric-idx">04</span>
+          <strong class="metric-val">多 CLI 底座</strong>
+          <span class="metric-sub">Antigravity · Codex · Claude</span>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <details class="footer-details">
+      <summary>
+        <span>文档与定制入口（DIY · 多端适配 · AGENTS.md）</span>
+        <span aria-hidden="true">+</span>
+      </summary>
+      <div class="footer-links">
+        <a href="https://github.com/wangsiyi7/Antigravity-Swarm-Canvas/blob/main/README.md">中文 README</a>
+        <a href="https://github.com/wangsiyi7/Antigravity-Swarm-Canvas/blob/main/README.en.md">English README</a>
+        <a href="https://github.com/wangsiyi7/Antigravity-Swarm-Canvas/blob/main/AGENTS.md">AGENTS.md</a>
+        <a href="https://github.com/wangsiyi7/Antigravity-Swarm-Canvas/blob/main/docs/DIY_CUSTOMIZATION.md">DIY 定制指南</a>
+        <a href="https://github.com/wangsiyi7/Antigravity-Swarm-Canvas/blob/main/docs/ADAPTERS_SPEC.md">Codex / Claude 适配规范</a>
+        <a href="https://github.com/wangsiyi7/Antigravity-Swarm-Canvas/blob/main/canvas.config.example.json">配置模板</a>
+      </div>
+    </details>
+    <div class="footer-meta">
+      <span>MIT License · Antigravity Swarm Canvas</span>
+      <span>Node.js ≥ 22 · Zero External Assets</span>
+    </div>
+  </footer>
+
+  <dialog id="dlg-install" closedby="any" aria-labelledby="dlg-install-title">
+    <div class="dlg-inner">
+      <div class="dlg-head">
+        <h2 id="dlg-install-title">一行命令部署到 Antigravity</h2>
+        <button type="button" class="dlg-close" commandfor="dlg-install" command="close" aria-label="关闭">×</button>
+      </div>
+      <div class="os-tabs" role="tablist" aria-label="Operating system">
+        <button type="button" class="os-tab is-active" role="tab" aria-selected="true" data-os="win">Windows PowerShell</button>
+        <button type="button" class="os-tab" role="tab" aria-selected="false" data-os="unix">macOS / Linux</button>
+      </div>
+      <div class="cmd-box">
+        <code id="install-cmd">irm https://raw.githubusercontent.com/wangsiyi7/Antigravity-Swarm-Canvas/main/scripts/install.ps1 | iex</code>
+        <button type="button" id="btn-copy" class="copy-btn">复制</button>
+      </div>
+      <div class="dlg-foot-note">安装完成后，在任意对话右上角点 + 打开「A2A 蜂群画布」。</div>
+    </div>
+  </dialog>
 
   <script>
     (() => {
-      const SKINS = {
-        nebulapkm_void: { voidTop: '#000000', voidBot: '#050408', core: '255,244,219', bulge: '249,155,72', warm: '245,158,11', cool: '147,197,253', h2: '232,92,168', dust: '24,13,9', stars: ['#fff', '#fff7ed', '#fde68a', '#bfdbfe'] },
-        obsidian_nebula: { voidTop: '#02050c', voidBot: '#070e1f', core: '224,242,254', bulge: '56,189,248', warm: '125,211,252', cool: '99,102,241', h2: '167,139,250', dust: '6,12,28', stars: ['#e0f2fe', '#bae6fd', '#c7d2fe', '#fff'] },
-        aurora_jade: { voidTop: '#02080a', voidBot: '#05171b', core: '236,253,245', bulge: '52,211,153', warm: '110,231,183', cool: '45,212,191', h2: '56,189,248', dust: '4,20,20', stars: ['#d1fae5', '#a7f3d0', '#ccfbf1', '#fff'] },
-        solar_amber: { voidTop: '#060302', voidBot: '#140b06', core: '255,251,235', bulge: '251,191,36', warm: '249,115,22', cool: '251,146,60', h2: '244,63,94', dust: '26,10,6', stars: ['#fef3c7', '#fde68a', '#fed7aa', '#fff'] },
-        pulsar_violet: { voidTop: '#04020a', voidBot: '#100820', core: '250,245,255', bulge: '192,132,252', warm: '167,139,250', cool: '129,140,248', h2: '232,121,249', dust: '14,7,26', stars: ['#ede9fe', '#f5d0fe', '#ddd6fe', '#fff'] },
-      };
+      // 1. Minimal scroll-state fallback for auto-hiding compact header
+      if (!CSS.supports('container-type', 'scroll-state')) {
+        const bar = document.querySelector('.top-bar');
+        let lastY = scrollY;
+        addEventListener('scroll', () => {
+          const y = Math.max(0, Math.min(scrollY, document.documentElement.scrollHeight - innerHeight));
+          if (y === lastY) return;
+          bar?.classList.toggle('is-hidden', y > lastY && y > (bar?.offsetHeight || 52));
+          lastY = y;
+        }, { passive: true });
+      }
 
+      // 2. Fallback for dialog commandfor / closedby / top-layer exit animation
+      const dlg = document.getElementById('dlg-install');
+      if (!('commandForElement' in HTMLButtonElement.prototype)) {
+        document.querySelectorAll('[commandfor="dlg-install"]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            if (btn.getAttribute('command') === 'show-modal') dlg.showModal();
+            else closeTopLayer(dlg);
+          });
+        });
+      }
+      if (!('closedBy' in HTMLDialogElement.prototype)) {
+        dlg.addEventListener('click', (e) => {
+          if (e.target !== dlg) return;
+          const r = dlg.getBoundingClientRect();
+          const inside = r.top <= e.clientY && e.clientY <= r.top + r.height && r.left <= e.clientX && e.clientX <= r.left + r.width;
+          if (!inside) closeTopLayer(dlg);
+        });
+      }
+      let canDisplayTrans;
+      function supportsTopLayerExit() {
+        if (!CSS.supports?.('overlay', 'auto')) return false;
+        if (canDisplayTrans === undefined) {
+          const p = document.createElement('div');
+          p.style.cssText = 'transition: display 1s allow-discrete !important; display: block;';
+          document.body.appendChild(p);
+          getComputedStyle(p).display;
+          p.style.display = 'none';
+          canDisplayTrans = getComputedStyle(p).display === 'block';
+          p.remove();
+        }
+        return canDisplayTrans;
+      }
+      async function closeTopLayer(el) {
+        if (!supportsTopLayerExit()) {
+          el.setAttribute('data-closing', '');
+          const anims = el.getAnimations({ subtree: true });
+          if (anims.length) await Promise.race([Promise.allSettled(anims.map((a) => a.finished)), new Promise((r) => setTimeout(r, 400))]);
+          if (!el.hasAttribute('data-closing')) return;
+          el.removeAttribute('data-closing');
+        }
+        el.close();
+      }
+      dlg.addEventListener('cancel', (e) => {
+        if (!supportsTopLayerExit()) { e.preventDefault(); closeTopLayer(dlg); }
+      });
+
+      // 3. Scroll-entry fallback (IntersectionObserver) when view() timeline unsupported
+      if (!CSS.supports('(animation-timeline: view()) and (animation-range: entry)') &&
+          matchMedia('(prefers-reduced-motion: no-preference)').matches) {
+        const els = document.querySelectorAll('.reveal');
+        els.forEach((el) => { el.style.opacity = '0'; el.style.translate = '0 18px'; el.style.transition = 'opacity 420ms ease, translate 420ms cubic-bezier(0.22,1,0.36,1)'; });
+        const io = new IntersectionObserver((entries) => {
+          for (const ent of entries) {
+            if (ent.isIntersecting) { ent.target.style.opacity = '1'; ent.target.style.translate = '0 0'; io.unobserve(ent.target); }
+          }
+        }, { threshold: 0.12 });
+        els.forEach((el) => io.observe(el));
+      }
+
+      // 4. Procedural 3D Spiral Galaxy Engine (Offscreen sprites, DPR <= 1.5, 30fps, WCAG pause button)
+      const SKINS = {
+        nebulapkm_void: { v0: 'oklch(0.02 0.004 260)', v1: 'oklch(0.045 0.008 260)', core: '255,244,219', bulge: '249,155,72', warm: '245,158,11', cool: '147,197,253', h2: '232,92,168', dust: '24,13,9', stars: ['#fff', '#fff7ed', '#fde68a', '#bfdbfe'] },
+        obsidian_nebula: { v0: '#02050c', v1: '#070e1f', core: '224,242,254', bulge: '56,189,248', warm: '125,211,252', cool: '99,102,241', h2: '167,139,250', dust: '6,12,28', stars: ['#e0f2fe', '#bae6fd', '#c7d2fe', '#fff'] },
+        aurora_jade: { v0: '#02080a', v1: '#05171b', core: '236,253,245', bulge: '52,211,153', warm: '110,231,183', cool: '45,212,191', h2: '56,189,248', dust: '4,20,20', stars: ['#d1fae5', '#a7f3d0', '#ccfbf1', '#fff'] },
+        solar_amber: { v0: '#060302', v1: '#140b06', core: '255,251,235', bulge: '251,191,36', warm: '249,115,22', cool: '251,146,60', h2: '244,63,94', dust: '26,10,6', stars: ['#fef3c7', '#fde68a', '#fed7aa', '#fff'] },
+        pulsar_violet: { v0: '#04020a', v1: '#100820', core: '250,245,255', bulge: '192,132,252', warm: '167,139,250', cool: '129,140,248', h2: '232,121,249', dust: '14,7,26', stars: ['#ede9fe', '#f5d0fe', '#ddd6fe', '#fff'] },
+      };
       const canvas = document.getElementById('galaxy-canvas');
       const ctx = canvas.getContext('2d');
-      let skin = 'nebulapkm_void';
-      let mode = 'spiral';
-      let w = 1280, h = 720, t = 0, last = performance.now();
-      let ptrX = 0, ptrY = 0, cxP = 0, cyP = 0;
+      let skin = 'nebulapkm_void', mode = 'spiral', paused = matchMedia('(prefers-reduced-motion: reduce)').matches;
+      let w = 1280, h = 720, t = 0, last = performance.now(), ptrX = 0, ptrY = 0, cxP = 0, cyP = 0;
 
       const makeSprite = (rgb, midA = 0.52) => {
         const c = document.createElement('canvas'); c.width = 64; c.height = 64;
-        const g = c.getContext('2d').createRadialGradient(32, 32, 0, 32, 32, 32);
+        const k = c.getContext('2d');
+        const g = k.createRadialGradient(32, 32, 0, 32, 32, 32);
         g.addColorStop(0, `rgba(${rgb},1)`);
         g.addColorStop(0.28, `rgba(${rgb},${midA})`);
         g.addColorStop(0.65, `rgba(${rgb},${(midA * 0.22).toFixed(3)})`);
         g.addColorStop(1, `rgba(${rgb},0)`);
-        const k = c.getContext('2d'); k.fillStyle = g; k.fillRect(0, 0, 64, 64);
-        return c;
+        k.fillStyle = g; k.fillRect(0, 0, 64, 64); return c;
       };
       const buildSprites = (p) => ({
         core: makeSprite(p.core, 0.72), bulge: makeSprite(p.bulge, 0.5),
@@ -373,92 +917,236 @@
       let seed = 9187;
       const rand = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
       const gauss = () => (rand() + rand() + rand() - 1.5) * 0.85;
-
       const armPts = [];
-      for (let i = 0; i < 640; i++) {
-        const isMajor = i < 440;
+      for (let i = 0; i < 660; i++) {
+        const isMajor = i < 450;
         const r = i < 160 ? Math.pow(rand(), 1.8) * 0.26 : 0.1 + Math.pow(rand(), 0.78) * (isMajor ? 0.96 : 0.76);
-        const a = (i < 160 ? rand() * Math.PI * 2 : (i % 2) * Math.PI + (isMajor ? 0 : Math.PI * 0.5) + r * 3.5 + gauss() * (0.14 + r * 0.36));
-        armPts.push({ r, a, z: gauss() * 0.032, w: 0.09 / (0.28 + Math.pow(r, 0.85)), s: 0.055 + rand() * 0.08, al: 0.15 + rand() * 0.2, k: r < 0.14 ? 'core' : r < 0.3 ? 'bulge' : r < 0.52 ? 'warm' : (rand() < 0.1 ? 'h2' : 'cool') });
+        const a = i < 160 ? rand() * Math.PI * 2 : (i % 2) * Math.PI + (isMajor ? 0 : Math.PI * 0.5) + r * 3.55 + gauss() * (0.14 + r * 0.36);
+        armPts.push({ r, a, z: gauss() * 0.032, w: 0.088 / (0.28 + Math.pow(r, 0.85)), s: 0.055 + rand() * 0.08, al: 0.15 + rand() * 0.2, k: r < 0.14 ? 'core' : r < 0.3 ? 'bulge' : r < 0.52 ? 'warm' : (rand() < 0.09 ? 'h2' : 'cool') });
       }
-      const dustPts = Array.from({ length: 90 }, (_, i) => {
+      const dustPts = Array.from({ length: 95 }, (_, i) => {
         const r = 0.16 + Math.pow(rand(), 0.85) * 0.72;
-        return { r, a: (i % 2) * Math.PI - 0.18 + r * 3.5 + gauss() * 0.14, w: 0.09 / (0.28 + Math.pow(r, 0.85)), s: 0.08 + rand() * 0.1 };
+        return { r, a: (i % 2) * Math.PI - 0.18 + r * 3.55 + gauss() * 0.14, w: 0.088 / (0.28 + Math.pow(r, 0.85)), s: 0.08 + rand() * 0.1 };
       });
-      const bgStars = Array.from({ length: 240 }, (_, i) => ({ u: rand(), v: rand(), r: 0.6 + rand() * 1.4, a: 0.28 + rand() * 0.68, c: i % 4, p: rand() * 6.28, sp: 0.5 + rand() * 1.6 }));
+      const bgStars = Array.from({ length: 260 }, (_, i) => ({ u: rand(), v: rand(), r: 0.6 + rand() * 1.4, a: 0.28 + rand() * 0.65, c: i % 4, p: rand() * 6.28, sp: 0.5 + rand() * 1.5 }));
 
       const resize = () => {
-        w = window.innerWidth; h = window.innerHeight;
-        const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+        w = innerWidth; h = innerHeight;
+        const dpr = Math.min(devicePixelRatio || 1, 1.5);
         canvas.width = w * dpr; canvas.height = h * dpr;
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        renderGalaxy();
       };
-      window.addEventListener('resize', resize);
-      window.addEventListener('pointermove', (e) => { ptrX = (e.clientX / Math.max(1, w)) * 2 - 1; ptrY = (e.clientY / Math.max(1, h)) * 2 - 1; });
-      resize();
-
-      const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
-      const draw = (now) => {
-        if (now - last >= 32) {
-          const dt = Math.min(0.1, (now - last) / 1000); last = now; if (!reduce) t += dt;
-          cxP += (ptrX - cxP) * 0.08; cyP += (ptrY - cyP) * 0.08;
-          const p = SKINS[skin];
-          const bg = ctx.createLinearGradient(0, 0, 0, h);
-          bg.addColorStop(0, p.voidTop); bg.addColorStop(1, p.voidBot);
-          ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
-
-          for (const s of bgStars) {
-            ctx.globalAlpha = s.a * (0.62 + 0.38 * Math.sin(t * s.sp + s.p));
-            ctx.fillStyle = p.stars[s.c];
-            ctx.beginPath(); ctx.arc(s.u * w + cxP * -8, s.v * h + cyP * -6, s.r, 0, Math.PI * 2); ctx.fill();
-          }
-          ctx.globalAlpha = 1;
-
-          if (mode !== 'deepfield') {
-            const isH = mode === 'horizon';
-            const baseR = isH ? Math.max(w, h) * 0.62 : Math.min(w * 0.44, h * 0.68) * 0.8;
-            const cx = isH ? w * 0.5 + cxP * -16 : w * 0.72 + cxP * -20;
-            const cy = isH ? h * 0.98 + cyP * -8 : h * 0.42 + cyP * -14;
-            const tiltY = isH ? 0.2 : 0.46 + cyP * 0.03;
-            const roll = isH ? 0 : -0.22 + cxP * 0.04;
-            const cosR = Math.cos(roll), sinR = Math.sin(roll);
-
-            ctx.save(); ctx.globalCompositeOperation = 'source-over';
-            for (const d of dustPts) {
-              const th = d.a + d.w * t;
-              const lx = Math.cos(th) * d.r * baseR, ly = Math.sin(th) * d.r * baseR * tiltY;
-              const sx = cx + lx * cosR - ly * sinR, sy = cy + lx * sinR + ly * cosR, sz = d.s * baseR;
-              ctx.globalAlpha = 0.38; ctx.drawImage(sp.dust, sx - sz, sy - sz * 0.6, sz * 2, sz * 1.2);
-            }
-            ctx.restore();
-
-            ctx.save(); ctx.globalCompositeOperation = 'lighter';
-            for (const q of armPts) {
-              const th = q.a + q.w * t;
-              const lx = Math.cos(th) * q.r * baseR, ly = Math.sin(th) * q.r * baseR * tiltY + q.z * baseR;
-              const sx = cx + lx * cosR - ly * sinR, sy = cy + lx * sinR + ly * cosR, sz = q.s * baseR;
-              ctx.globalAlpha = q.al; ctx.drawImage(sp[q.k], sx - sz, sy - sz * 0.78, sz * 2, sz * 1.56);
-            }
-            const cw = baseR * (isH ? 0.28 : 0.22);
-            ctx.globalAlpha = 0.92; ctx.drawImage(sp.core, cx - cw, cy - cw * 0.7, cw * 2, cw * 1.4);
-            ctx.restore();
-          }
+      const renderGalaxy = () => {
+        const p = SKINS[skin];
+        ctx.fillStyle = skin === 'nebulapkm_void' ? '#030408' : p.v0;
+        ctx.fillRect(0, 0, w, h);
+        for (const s of bgStars) {
+          ctx.globalAlpha = s.a * (paused ? 0.8 : 0.62 + 0.38 * Math.sin(t * s.sp + s.p));
+          ctx.fillStyle = p.stars[s.c];
+          ctx.beginPath(); ctx.arc(s.u * w + cxP * -8, s.v * h + cyP * -6, s.r, 0, Math.PI * 2); ctx.fill();
         }
-        requestAnimationFrame(draw);
+        ctx.globalAlpha = 1;
+        if (mode === 'deepfield') return;
+        const isH = mode === 'horizon';
+        const baseR = isH ? Math.max(w, h) * 0.64 : Math.min(w * 0.46, h * 0.72) * 0.84;
+        const cx = isH ? w * 0.5 + cxP * -16 : w * 0.72 + cxP * -22;
+        const cy = isH ? h * 0.99 + cyP * -8 : h * 0.48 + cyP * -14;
+        const tiltY = isH ? 0.2 : 0.44 + cyP * 0.03;
+        const roll = isH ? 0 : -0.22 + cxP * 0.04;
+        const cosR = Math.cos(roll), sinR = Math.sin(roll);
+        ctx.save(); ctx.globalCompositeOperation = 'source-over';
+        for (const d of dustPts) {
+          const th = d.a + d.w * t;
+          const lx = Math.cos(th) * d.r * baseR, ly = Math.sin(th) * d.r * baseR * tiltY;
+          const sx = cx + lx * cosR - ly * sinR, sy = cy + lx * sinR + ly * cosR, sz = d.s * baseR;
+          ctx.globalAlpha = 0.4; ctx.drawImage(sp.dust, sx - sz, sy - sz * 0.6, sz * 2, sz * 1.2);
+        }
+        ctx.restore();
+        ctx.save(); ctx.globalCompositeOperation = 'lighter';
+        for (const q of armPts) {
+          const th = q.a + q.w * t;
+          const lx = Math.cos(th) * q.r * baseR, ly = Math.sin(th) * q.r * baseR * tiltY + q.z * baseR;
+          const sx = cx + lx * cosR - ly * sinR, sy = cy + lx * sinR + ly * cosR, sz = q.s * baseR;
+          ctx.globalAlpha = q.al; ctx.drawImage(sp[q.k], sx - sz, sy - sz * 0.78, sz * 2, sz * 1.56);
+        }
+        const cw = baseR * (isH ? 0.28 : 0.21);
+        ctx.globalAlpha = 0.94; ctx.drawImage(sp.core, cx - cw, cy - cw * 0.7, cw * 2, cw * 1.4);
+        ctx.restore();
       };
-      requestAnimationFrame(draw);
+      addEventListener('resize', resize);
+      addEventListener('pointermove', (e) => { ptrX = (e.clientX / Math.max(1, w)) * 2 - 1; ptrY = (e.clientY / Math.max(1, h)) * 2 - 1; });
+      resize();
+      const motionBtn = document.getElementById('btn-toggle-motion');
+      const syncMotionLabel = () => { motionBtn.textContent = paused ? '播放星系' : '暂停星系'; };
+      syncMotionLabel();
+      motionBtn.addEventListener('click', () => { paused = !paused; syncMotionLabel(); last = performance.now(); });
+      const loop = (now) => {
+        if (!paused && now - last >= 32) {
+          const dt = Math.min(0.1, (now - last) / 1000); last = now; t += dt;
+          cxP += (ptrX - cxP) * 0.08; cyP += (ptrY - cyP) * 0.08;
+          renderGalaxy();
+        }
+        requestAnimationFrame(loop);
+      };
+      requestAnimationFrame(loop);
 
       document.querySelectorAll('[data-sky]').forEach((b) => b.addEventListener('click', () => {
-        skin = b.dataset.sky;
-        document.documentElement.dataset.sky = skin;
-        sp = buildSprites(SKINS[skin]);
+        skin = b.dataset.sky; document.documentElement.dataset.sky = skin; sp = buildSprites(SKINS[skin]);
         document.querySelectorAll('[data-sky]').forEach((x) => x.classList.toggle('is-active', x === b));
+        renderGalaxy();
       }));
       document.querySelectorAll('[data-galaxy]').forEach((b) => b.addEventListener('click', () => {
         mode = b.dataset.galaxy;
         document.querySelectorAll('[data-galaxy]').forEach((x) => x.classList.toggle('is-active', x === b));
+        renderGalaxy();
       }));
 
+      // 5. Interactive Mini Spatial Canvas Stage (View Transitions + Drag + Live Edges + Double-Click Spawn)
+      const stage = document.getElementById('stage-frame');
+      const nodesBox = document.getElementById('stage-nodes');
+      const edgesSvg = document.getElementById('stage-edges');
+      const demoNodes = [
+        { id: 'n1', tag: 'S1', col: '#38bdf8', title: '架构总览', meta: '24步' },
+        { id: 'n2', tag: 'SWARM', col: '#fbbf24', title: '原生蜂群协同', meta: '6 成员' },
+        { id: 'n3', tag: 'S2', col: '#34d399', title: 'MCP 工具桥接', meta: '18步' },
+        { id: 'n4', tag: 'S1', col: '#a78bfa', title: '3D 星系引擎', meta: '30fps' },
+        { id: 'n5', tag: 'CODEX', col: '#818cf8', title: 'Codex 适配层', meta: 'JSONL' },
+        { id: 'n6', tag: 'CLAUDE', col: '#f472b6', title: 'Claude 分支树', meta: 'DAG' },
+      ];
+      const demoEdges = [
+        ['n1', 'n2', '#fbbf24'], ['n1', 'n3', '#38bdf8'], ['n2', 'n4', '#34d399'],
+        ['n3', 'n5', '#818cf8'], ['n3', 'n6', '#f472b6'], ['n4', 'n6', '#a78bfa'],
+      ];
+      let curLayout = 'zones';
+      const posMap = new Map();
+      const nodeEls = new Map();
+      let extraSeq = 1;
+
+      function calcLayout(name) {
+        const sw = Math.max(360, stage.clientWidth);
+        const sh = Math.max(320, stage.clientHeight - 54);
+        const nw = 186, nh = 66;
+        const cx = sw / 2, cy = sh / 2;
+        const pts = {};
+        if (name === 'zones') {
+          pts.n1 = [cx - 310, cy - 110]; pts.n2 = [cx - 93, cy - 110]; pts.n3 = [cx + 124, cy - 110];
+          pts.n4 = [cx - 310, cy + 20];  pts.n5 = [cx - 93, cy + 20];   pts.n6 = [cx + 124, cy + 20];
+        } else if (name === 'hive') {
+          pts.n1 = [cx - 93, cy - 135];
+          pts.n2 = [cx - 295, cy - 45]; pts.n3 = [cx + 110, cy - 45];
+          pts.n4 = [cx - 295, cy + 68]; pts.n5 = [cx - 93, cy + 108]; pts.n6 = [cx + 110, cy + 68];
+        } else if (name === 'mentions') {
+          demoNodes.slice(0, 6).forEach((n, i) => {
+            const ang = (i / 6) * Math.PI * 2 - Math.PI / 2;
+            pts[n.id] = [cx + Math.cos(ang) * Math.min(250, sw * 0.3) - nw / 2, cy + Math.sin(ang) * Math.min(130, sh * 0.34) - nh / 2];
+          });
+        } else {
+          demoNodes.slice(0, 6).forEach((n, i) => {
+            const row = i % 3;
+            const col = Math.floor(i / 3);
+            pts[n.id] = [cx - 220 + col * 250, 56 + row * 98];
+          });
+        }
+        for (const n of demoNodes) {
+          if (!pts[n.id]) {
+            const cur = posMap.get(n.id) || [cx - nw / 2, cy - nh / 2];
+            pts[n.id] = cur;
+          }
+          posMap.set(n.id, [Math.max(14, Math.min(sw - nw - 14, Math.round(pts[n.id][0]))), Math.max(14, Math.min(sh - nh - 14, Math.round(pts[n.id][1])))]);
+        }
+      }
+
+      function renderEdges() {
+        edgesSvg.setAttribute('viewBox', `0 0 ${stage.clientWidth} ${stage.clientHeight}`);
+        edgesSvg.innerHTML = demoEdges.map(([s, d, col]) => {
+          const a = posMap.get(s), b = posMap.get(d);
+          if (!a || !b) return '';
+          const x1 = a[0] + 186, y1 = a[1] + 33, x2 = b[0], y2 = b[1] + 33;
+          const dx = Math.max(40, Math.abs(x2 - x1) * 0.45);
+          return `<path class="stage-edge is-flow" stroke="${col}" d="M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}"></path>`;
+        }).join('');
+      }
+
+      function renderNodes() {
+        for (const n of demoNodes) {
+          let el = nodeEls.get(n.id);
+          if (!el) {
+            el = document.createElement('div');
+            el.className = 'demo-node';
+            el.dataset.nid = n.id;
+            el.style.viewTransitionName = `dn-${n.id}`;
+            el.style.setProperty('--dn-col', n.col);
+            el.innerHTML = `<div class="dn-meta"><span class="dn-tag">${n.tag}</span><span class="tabular">${n.meta}</span></div><div class="dn-title">${n.title}</div>`;
+            nodesBox.appendChild(el);
+            nodeEls.set(n.id, el);
+          }
+          const p = posMap.get(n.id);
+          if (p) { el.style.left = `${p[0]}px`; el.style.top = `${p[1]}px`; }
+        }
+        renderEdges();
+      }
+
+      function applyLayout(name) {
+        curLayout = name;
+        document.querySelectorAll('[data-layout]').forEach((b) => b.classList.toggle('is-active', b.dataset.layout === name));
+        const run = () => { calcLayout(name); renderNodes(); };
+        if (document.startViewTransition && matchMedia('(prefers-reduced-motion: no-preference)').matches) {
+          document.startViewTransition(run);
+        } else {
+          run();
+        }
+      }
+
+      function spawnDemoNode(x, y) {
+        const id = `x${extraSeq++}`;
+        const prev = demoNodes[demoNodes.length - 1]?.id;
+        demoNodes.push({ id, tag: 'NEW', col: '#f97316', title: `新建任务 #${extraSeq - 1}`, meta: '0 Token' });
+        if (prev) demoEdges.push([prev, id, '#f97316']);
+        const sw = Math.max(360, stage.clientWidth), sh = Math.max(320, stage.clientHeight - 54);
+        posMap.set(id, [Math.max(14, Math.min(sw - 200, Math.round(x - 93))), Math.max(14, Math.min(sh - 80, Math.round(y - 33)))]);
+        renderNodes();
+      }
+
+      let drag = null;
+      stage.addEventListener('pointerdown', (e) => {
+        const card = e.target.closest('.demo-node');
+        if (!card) return;
+        const id = card.dataset.nid;
+        const p = posMap.get(id);
+        drag = { id, el: card, sx: e.clientX, sy: e.clientY, ox: p[0], oy: p[1] };
+        card.classList.add('is-dragging');
+        stage.setPointerCapture(e.pointerId);
+      });
+      stage.addEventListener('pointermove', (e) => {
+        if (!drag) return;
+        const nx = Math.max(12, Math.min(stage.clientWidth - 198, Math.round(drag.ox + (e.clientX - drag.sx))));
+        const ny = Math.max(12, Math.min(stage.clientHeight - 118, Math.round(drag.oy + (e.clientY - drag.sy))));
+        posMap.set(drag.id, [nx, ny]);
+        drag.el.style.left = `${nx}px`;
+        drag.el.style.top = `${ny}px`;
+        renderEdges();
+      });
+      stage.addEventListener('pointerup', (e) => {
+        if (!drag) return;
+        drag.el.classList.remove('is-dragging');
+        drag = null;
+        try { stage.releasePointerCapture(e.pointerId); } catch {}
+      });
+      stage.addEventListener('dblclick', (e) => {
+        if (e.target.closest('.demo-node, .stage-dock')) return;
+        const r = stage.getBoundingClientRect();
+        spawnDemoNode(e.clientX - r.left, e.clientY - r.top);
+      });
+      document.querySelectorAll('[data-layout]').forEach((b) => b.addEventListener('click', () => applyLayout(b.dataset.layout)));
+      document.getElementById('btn-demo-add').addEventListener('click', () => {
+        spawnDemoNode(stage.clientWidth * (0.28 + Math.random() * 0.44), stage.clientHeight * (0.22 + Math.random() * 0.42));
+      });
+      addEventListener('resize', () => { calcLayout(curLayout); renderNodes(); });
+      calcLayout('zones');
+      renderNodes();
+
+      // 6. Install Dialog OS Tabs & Copy
       const CMDS = {
         win: 'irm https://raw.githubusercontent.com/wangsiyi7/Antigravity-Swarm-Canvas/main/scripts/install.ps1 | iex',
         unix: 'curl -fsSL https://raw.githubusercontent.com/wangsiyi7/Antigravity-Swarm-Canvas/main/scripts/install.sh | bash',
@@ -470,7 +1158,7 @@
       document.getElementById('btn-copy').addEventListener('click', async (e) => {
         const txt = document.getElementById('install-cmd').textContent;
         try { await navigator.clipboard.writeText(txt); e.target.textContent = '已复制'; } catch { e.target.textContent = '请手动复制'; }
-        setTimeout(() => { e.target.textContent = '复制命令'; }, 1800);
+        setTimeout(() => { e.target.textContent = '复制'; }, 1600);
       });
     })();
   </script>
