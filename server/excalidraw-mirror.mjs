@@ -1,10 +1,11 @@
-// Decoupled Obsidian Excalidraw mirror manager & bidirectional fs.watch daemon (v5.1)
-// Watches 5 live sources out-of-process:
+// Decoupled Obsidian Excalidraw mirror manager & bidirectional fs.watch daemon (v6.0)
+// Watches 5 live sources out-of-process with 3.5s self-write cooldown + EBUSY retry:
 //   1. <dataDir> (canvas_state.json)
 //   2. ~/.gemini/antigravity/conversations (.db / .db-wal session activity)
 //   3. ~/.gemini/antigravity/brain (task.md, artifacts & transcript logs)
 //   4. workspaceDir + .git/logs/HEAD
 //   5. outputFile itself (inbound commands from Obsidian Excalidraw -> Antigravity Composer)
+// New in v6.0: animateExcalidrawDraw() beat-by-beat live draw + installObsidianLiveDrawScript()
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -16,16 +17,19 @@ import { createStateStore, buildGraphPayload } from './graph-engine.mjs';
 import {
   detectObsidianVaults,
   compileExcalidrawDocument,
+  buildBeatFrames,
   extractUserCommandsFromMarkdown,
   atomicWriteFile,
   buildOutputFileName,
 } from './excalidraw-compiler.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 const HOME = os.homedir();
 const AG_DIR = path.join(HOME, '.gemini', 'antigravity');
 const BRAIN_DIR = path.join(AG_DIR, 'brain');
 const CONVERSATIONS_DIR = path.join(AG_DIR, 'conversations');
+const LIVE_DRAW_TEMPLATE = path.join(__dirname, 'excalidraw-scripts', 'antigravity-live-draw.md');
 
 function sha1(content) {
   return crypto.createHash('sha1').update(String(content || '')).digest('hex');
@@ -49,30 +53,14 @@ function readJsonArray(fp) {
   }
 }
 
-function readRegistry(dataDir) {
-  return readJsonArray(getRegistryPath(dataDir));
-}
-
-function writeRegistry(dataDir, list) {
-  atomicWriteFile(getRegistryPath(dataDir), JSON.stringify(list, null, 2));
-}
-
-function readCommandQueue(dataDir) {
-  return readJsonArray(getQueuePath(dataDir));
-}
-
-function writeCommandQueue(dataDir, list) {
-  atomicWriteFile(getQueuePath(dataDir), JSON.stringify(list.slice(0, 50), null, 2));
-}
+function readRegistry(dataDir) { return readJsonArray(getRegistryPath(dataDir)); }
+function writeRegistry(dataDir, list) { atomicWriteFile(getRegistryPath(dataDir), JSON.stringify(list, null, 2)); }
+function readCommandQueue(dataDir) { return readJsonArray(getQueuePath(dataDir)); }
+function writeCommandQueue(dataDir, list) { atomicWriteFile(getQueuePath(dataDir), JSON.stringify(list.slice(0, 50), null, 2)); }
 
 function isPidAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return err?.code === 'EPERM';
-  }
+  try { process.kill(pid, 0); return true; } catch (err) { return err?.code === 'EPERM'; }
 }
 
 function resolveTargetDir(targetDir) {
@@ -82,14 +70,47 @@ function resolveTargetDir(targetDir) {
   return path.join(os.homedir(), 'SwarmCanvas-Excalidraw');
 }
 
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// ---------------------------------------------------------------------------
+// Obsidian ExcalidrawAutomate Live Draw Script Installer
+// ---------------------------------------------------------------------------
+
+export function installObsidianLiveDrawScript(vaultPath = '') {
+  const vaults = detectObsidianVaults();
+  const targetVault = vaultPath ? path.resolve(vaultPath) : (vaults[0]?.path || '');
+  if (!targetVault || !fs.existsSync(targetVault)) {
+    return { ok: false, error: '未检测到有效的 Obsidian Vault 目录' };
+  }
+  let scriptFolder = 'Excalidraw/Scripts';
+  try {
+    const dataJsonPath = path.join(targetVault, '.obsidian', 'plugins', 'obsidian-excalidraw-plugin', 'data.json');
+    if (fs.existsSync(dataJsonPath)) {
+      const cfg = JSON.parse(fs.readFileSync(dataJsonPath, 'utf8').replace(/^\uFEFF/, ''));
+      if (cfg?.scriptFolderPath && typeof cfg.scriptFolderPath === 'string') {
+        scriptFolder = cfg.scriptFolderPath.trim();
+      }
+    }
+  } catch { /* use default */ }
+
+  if (!fs.existsSync(LIVE_DRAW_TEMPLATE)) {
+    return { ok: false, error: `缺少脚本模板：${LIVE_DRAW_TEMPLATE}` };
+  }
+  const destDir = path.join(targetVault, scriptFolder);
+  fs.mkdirSync(destDir, { recursive: true });
+  const destFile = path.join(destDir, 'Antigravity Live Draw.md');
+  atomicWriteFile(destFile, fs.readFileSync(LIVE_DRAW_TEMPLATE, 'utf8'));
+  return { ok: true, vaultPath: targetVault, scriptFolder, scriptFile: destFile };
+}
+
 // ---------------------------------------------------------------------------
 // Bidirectional Command Queue (Excalidraw -> Antigravity Composer)
 // ---------------------------------------------------------------------------
 
 export function syncExcalidrawInbound(store, filePath) {
-  if (!filePath || !fs.existsSync(filePath)) {
-    return { ok: true, added: 0, commands: [] };
-  }
+  if (!filePath || !fs.existsSync(filePath)) return { ok: true, added: 0, commands: [] };
   const md = fs.readFileSync(filePath, 'utf8');
   const extracted = extractUserCommandsFromMarkdown(md);
   if (!extracted.ok) return { ok: false, error: extracted.error, added: 0, commands: [] };
@@ -118,10 +139,7 @@ export function syncExcalidrawInbound(store, filePath) {
     newlyAdded.push(item);
     existingHashes.add(cmd.cmdHash);
   }
-
-  if (newlyAdded.length > 0) {
-    writeCommandQueue(store.dataDir, [...newlyAdded, ...queue]);
-  }
+  if (newlyAdded.length > 0) writeCommandQueue(store.dataDir, [...newlyAdded, ...queue]);
   return { ok: true, added: newlyAdded.length, commands: newlyAdded };
 }
 
@@ -129,7 +147,6 @@ export function pollExcalidrawCommands(store) {
   const watchers = readRegistry(store.dataDir);
   const scanned = new Set();
   let added = 0;
-
   for (const w of watchers) {
     const fp = w?.outputFile;
     if (!fp || scanned.has(fp)) continue;
@@ -139,63 +156,44 @@ export function pollExcalidrawCommands(store) {
       if (res.ok) added += res.added;
     }
   }
-
   const queue = readCommandQueue(store.dataDir);
-  const pending = queue.filter((q) => q.status === 'pending');
-  return {
-    ok: true,
-    added,
-    pending,
-    recent: queue.slice(0, 15),
-  };
+  return { ok: true, added, pending: queue.filter((q) => q.status === 'pending'), recent: queue.slice(0, 15) };
 }
 
 export async function ackExcalidrawCommand(store, { commandId, status = 'synced_composer', receipt = '' } = {}) {
   if (!commandId) return { ok: false, error: '缺少 commandId' };
   const valid = new Set(['pending', 'synced_composer', 'dispatched', 'dismissed']);
   const nextStatus = valid.has(status) ? status : 'synced_composer';
-
   const queue = readCommandQueue(store.dataDir);
   const idx = queue.findIndex((q) => q.commandId === commandId);
   if (idx === -1) return { ok: false, error: `未找到指令：${commandId}` };
 
-  queue[idx] = {
-    ...queue[idx],
-    status: nextStatus,
-    receipt: String(receipt || '').slice(0, 180),
-    updatedAt: new Date().toISOString(),
-  };
+  queue[idx] = { ...queue[idx], status: nextStatus, receipt: String(receipt || '').slice(0, 180), updatedAt: new Date().toISOString() };
   writeCommandQueue(store.dataDir, queue);
 
-  // Refresh affected board receipts silently without touching user hand-drawn text
   const sourceFile = queue[idx].sourceFile;
   const watcher = readRegistry(store.dataDir).find((w) => w.outputFile === sourceFile);
   if (sourceFile && fs.existsSync(sourceFile) && watcher) {
     try {
       await exportToExcalidraw(store, {
-        targetDir: watcher.targetDir,
-        scope: watcher.scope,
-        conversationId: watcher.conversationId,
-        projectId: watcher.projectId,
-        workspaceDir: watcher.workspaceDir,
-        alsoRawJson: Boolean(watcher.alsoRawJson),
+        targetDir: watcher.targetDir, scope: watcher.scope,
+        conversationId: watcher.conversationId, projectId: watcher.projectId,
+        workspaceDir: watcher.workspaceDir, alsoRawJson: Boolean(watcher.alsoRawJson),
       });
-    } catch { /* non-fatal receipt refresh */ }
+    } catch { /* non-fatal */ }
   }
-
   return { ok: true, command: queue[idx] };
 }
 
 // ---------------------------------------------------------------------------
-// Outbound Export & Watcher Lifecycle
+// Outbound Export, Live Beat-by-Beat Animation & Watcher Lifecycle
 // ---------------------------------------------------------------------------
 
-export async function exportToExcalidraw(store, opts = {}) {
+async function compileForExport(store, opts = {}) {
   const scope = ['global', 'project', 'conversation'].includes(opts.scope) ? opts.scope : 'global';
   const conversationId = String(opts.conversationId || '').trim();
   const projectId = String(opts.projectId || '').trim();
   const workspaceDir = String(opts.workspaceDir || '').trim();
-  const alsoRawJson = Boolean(opts.alsoRawJson);
   const targetDir = resolveTargetDir(opts.targetDir);
 
   fs.mkdirSync(targetDir, { recursive: true });
@@ -216,7 +214,6 @@ export async function exportToExcalidraw(store, opts = {}) {
   const fileName = buildOutputFileName(scope, label, seed);
   const outputFile = path.join(targetDir, fileName);
 
-  // Pull any new inbound commands before rewriting receipts
   let inboundAdded = 0;
   let existingMarkdown = '';
   if (fs.existsSync(outputFile)) {
@@ -227,47 +224,56 @@ export async function exportToExcalidraw(store, opts = {}) {
 
   const commandQueue = readCommandQueue(store.dataDir);
   const compiled = compileExcalidrawDocument({
-    graph,
-    scope,
-    conversationId,
-    projectId,
-    workspaceDir,
-    existingMarkdown,
-    commandQueue,
+    graph, scope, conversationId, projectId, workspaceDir, existingMarkdown, commandQueue,
   });
+  return { compiled, outputFile, targetDir, scope, inboundAdded };
+}
 
+export async function exportToExcalidraw(store, opts = {}) {
+  const { compiled, outputFile, targetDir, scope, inboundAdded } = await compileForExport(store, opts);
   if (!compiled.ok) return compiled;
 
   atomicWriteFile(outputFile, compiled.markdown);
   const contentHash = sha1(compiled.markdown);
   let rawJsonFile = null;
-  if (alsoRawJson) {
+  if (opts.alsoRawJson) {
     rawJsonFile = outputFile.replace(/\.excalidraw\.md$/i, '.excalidraw');
     atomicWriteFile(rawJsonFile, compiled.rawJson);
   }
-
   return {
-    ok: true,
-    outputFile,
-    rawJsonFile,
-    targetDir,
-    scope,
-    contentHash,
-    inboundAdded,
-    stats: compiled.stats,
+    ok: true, outputFile, rawJsonFile, targetDir, scope,
+    archetype: compiled.archetype, contentHash, inboundAdded, stats: compiled.stats,
+  };
+}
+
+export async function animateExcalidrawDraw(store, opts = {}) {
+  const beatDelayMs = Math.max(20, Math.min(2000, Number(opts.beatDelayMs || 450)));
+  const { compiled, outputFile, targetDir, scope } = await compileForExport(store, opts);
+  if (!compiled.ok) return compiled;
+
+  const frames = buildBeatFrames(compiled);
+  for (let i = 0; i < frames.length; i++) {
+    atomicWriteFile(outputFile, frames[i].markdown);
+    if (i < frames.length - 1) await delay(beatDelayMs);
+  }
+  // Final authoritative full write with latest raw JSON optional
+  atomicWriteFile(outputFile, compiled.markdown);
+  let rawJsonFile = null;
+  if (opts.alsoRawJson) {
+    rawJsonFile = outputFile.replace(/\.excalidraw\.md$/i, '.excalidraw');
+    atomicWriteFile(rawJsonFile, compiled.rawJson);
+  }
+  return {
+    ok: true, outputFile, rawJsonFile, targetDir, scope,
+    archetype: compiled.archetype, beatCount: frames.length, beatDelayMs, stats: compiled.stats,
   };
 }
 
 export function listExcalidrawWatchers(store) {
   const list = readRegistry(store.dataDir);
-  const enriched = list.map((w) => ({
-    ...w,
-    alive: w.status === 'running' && isPidAlive(w.pid),
-  }));
+  const enriched = list.map((w) => ({ ...w, alive: w.status === 'running' && isPidAlive(w.pid) }));
   return {
-    ok: true,
-    watchers: enriched,
-    detectedVaults: detectObsidianVaults(),
+    ok: true, watchers: enriched, detectedVaults: detectObsidianVaults(),
     pendingCommands: readCommandQueue(store.dataDir).filter((q) => q.status === 'pending').length,
   };
 }
@@ -281,12 +287,10 @@ export async function startExcalidrawWatcher(store, opts = {}) {
   const autoDispatchCli = Boolean(opts.autoDispatchCli);
   const targetDir = resolveTargetDir(opts.targetDir);
 
-  const initial = await exportToExcalidraw(store, {
-    targetDir, scope, conversationId, projectId, workspaceDir, alsoRawJson,
-  });
+  const initial = await exportToExcalidraw(store, { targetDir, scope, conversationId, projectId, workspaceDir, alsoRawJson });
   if (!initial.ok) return initial;
 
-  // Stop any stale watcher writing to the exact same outputFile before starting a fresh one
+  // Cleanly stop any prior watcher on the same outputFile
   const existing = readRegistry(store.dataDir);
   for (const w of existing) {
     if (w.outputFile === initial.outputFile && w.status === 'running' && isPidAlive(w.pid)) {
@@ -296,13 +300,9 @@ export async function startExcalidrawWatcher(store, opts = {}) {
 
   const watchId = `xw_${crypto.randomBytes(4).toString('hex')}`;
   const args = [
-    __filename,
-    'watch',
-    `--watch-id=${watchId}`,
-    `--data-dir=${store.dataDir}`,
-    `--target-dir=${targetDir}`,
-    `--scope=${scope}`,
-    `--output-file=${initial.outputFile}`,
+    __filename, 'watch',
+    `--watch-id=${watchId}`, `--data-dir=${store.dataDir}`,
+    `--target-dir=${targetDir}`, `--scope=${scope}`, `--output-file=${initial.outputFile}`,
   ];
   if (conversationId) args.push(`--conversation-id=${conversationId}`);
   if (projectId) args.push(`--project-id=${projectId}`);
@@ -311,73 +311,43 @@ export async function startExcalidrawWatcher(store, opts = {}) {
   if (autoDispatchCli) args.push('--auto-dispatch-cli');
 
   const child = spawn(process.execPath, args, {
-    detached: true,
-    stdio: 'ignore',
-    windowsHide: true,
-    env: { ...process.env },
+    detached: true, stdio: 'ignore', windowsHide: true, env: { ...process.env },
   });
   child.unref();
 
   const entry = {
-    watchId,
-    pid: child.pid,
-    scope,
-    conversationId,
-    projectId,
-    workspaceDir,
-    targetDir,
-    outputFile: initial.outputFile,
-    rawJsonFile: initial.rawJsonFile,
-    alsoRawJson,
-    autoDispatchCli,
-    status: 'running',
-    syncCount: 1,
+    watchId, pid: child.pid, scope, archetype: initial.archetype,
+    conversationId, projectId, workspaceDir, targetDir,
+    outputFile: initial.outputFile, rawJsonFile: initial.rawJsonFile,
+    alsoRawJson, autoDispatchCli, status: 'running', syncCount: 1,
     inboundCount: initial.inboundAdded || 0,
-    startedAt: new Date().toISOString(),
-    lastSyncAt: new Date().toISOString(),
+    startedAt: new Date().toISOString(), lastSyncAt: new Date().toISOString(),
   };
 
   const list = readRegistry(store.dataDir).filter((w) => w.outputFile !== initial.outputFile);
   list.unshift(entry);
   writeRegistry(store.dataDir, list.slice(0, 20));
-
-  return {
-    ok: true,
-    watcher: { ...entry, alive: true },
-    initialStats: initial.stats,
-  };
+  return { ok: true, watcher: { ...entry, alive: true }, initialStats: initial.stats };
 }
 
 export function stopExcalidrawWatcher(store, watchId) {
   const list = readRegistry(store.dataDir);
   const idx = list.findIndex((w) => w.watchId === watchId);
   if (idx === -1) return { ok: false, error: `未找到监控任务：${watchId}` };
-
   const entry = list[idx];
   let signaled = false;
   if (isPidAlive(entry.pid)) {
-    try {
-      process.kill(entry.pid, 'SIGTERM');
-      signaled = true;
-    } catch {
-      try { process.kill(entry.pid); signaled = true; } catch { /* ignore */ }
-    }
+    try { process.kill(entry.pid, 'SIGTERM'); signaled = true; }
+    catch { try { process.kill(entry.pid); signaled = true; } catch { /* ignore */ } }
   }
-
-  list[idx] = {
-    ...entry,
-    status: 'stopped',
-    stoppedAt: new Date().toISOString(),
-  };
+  list[idx] = { ...entry, status: 'stopped', stoppedAt: new Date().toISOString() };
   writeRegistry(store.dataDir, list);
-
   return { ok: true, watchId, pid: entry.pid, signaled, alive: isPidAlive(entry.pid) };
 }
 
 function parseCliArgs(argv) {
   const opts = {};
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
+  for (const a of argv) {
     if (a.startsWith('--')) {
       const eq = a.indexOf('=');
       if (eq !== -1) opts[a.slice(2, eq)] = a.slice(eq + 1);
@@ -396,22 +366,12 @@ function updateWatcherRecord(dataDir, watchId, patch) {
 }
 
 function tryDispatchViaAgyCli(cmd) {
-  const agyCandidates = [
-    path.join(process.env.LOCALAPPDATA || '', 'agy', 'bin', 'agy.exe'),
-    'agy',
-  ];
+  const agyCandidates = [path.join(process.env.LOCALAPPDATA || '', 'agy', 'bin', 'agy.exe'), 'agy'];
   const bin = agyCandidates.find((p) => p && (!p.includes('\\') || fs.existsSync(p)));
   if (!bin) return { ok: false, error: 'agy CLI not found' };
-  const promptText = cmd.nearestContext
-    ? `[Excalidraw 指令 · 上下文: ${cmd.nearestContext}]\n${cmd.prompt}`
-    : cmd.prompt;
+  const promptText = cmd.nearestContext ? `[Excalidraw 指令 · 上下文: ${cmd.nearestContext}]\n${cmd.prompt}` : cmd.prompt;
   try {
-    const child = spawn(bin, ['-p', promptText], {
-      detached: true,
-      stdio: 'ignore',
-      windowsHide: true,
-      env: { ...process.env, PYTHONUTF8: '1' },
-    });
+    const child = spawn(bin, ['-p', promptText], { detached: true, stdio: 'ignore', windowsHide: true, env: { ...process.env, PYTHONUTF8: '1' } });
     child.unref();
     return { ok: true, pid: child.pid };
   } catch (err) {
@@ -434,6 +394,7 @@ async function runWatcherDaemon(opts) {
   const autoDispatchCli = Boolean(opts['auto-dispatch-cli']);
   let outputFile = opts['output-file'] || '';
   let lastSelfWriteHash = outputFile && fs.existsSync(outputFile) ? sha1(fs.readFileSync(outputFile, 'utf8')) : '';
+  let lastSelfWriteAt = Date.now();
 
   let syncCount = 1;
   let inboundCount = 0;
@@ -448,13 +409,10 @@ async function runWatcherDaemon(opts) {
     stopped = true;
     clearTimeout(outboundTimer);
     clearTimeout(inboundTimer);
-    for (const w of watchers) {
-      try { w.close(); } catch { /* ignore */ }
-    }
+    for (const w of watchers) { try { w.close(); } catch { /* ignore */ } }
     try { updateWatcherRecord(dataDir, watchId, { status: 'stopped', stoppedAt: new Date().toISOString() }); } catch { /* ignore */ }
     process.exit(0);
   };
-
   process.on('SIGTERM', shutdown);
   process.on('SIGINT', shutdown);
 
@@ -471,12 +429,10 @@ async function runWatcherDaemon(opts) {
           inboundCount += res.inboundAdded || 0;
           outputFile = res.outputFile;
           lastSelfWriteHash = res.contentHash || '';
+          lastSelfWriteAt = Date.now();
           updateWatcherRecord(dataDir, watchId, {
-            syncCount,
-            inboundCount,
-            lastSyncAt: new Date().toISOString(),
-            outputFile,
-            lastError: null,
+            syncCount, inboundCount, archetype: res.archetype,
+            lastSyncAt: new Date().toISOString(), outputFile, lastError: null,
           });
         } else {
           updateWatcherRecord(dataDir, watchId, { lastError: res.error || 'sync failed' });
@@ -486,7 +442,7 @@ async function runWatcherDaemon(opts) {
       } finally {
         syncing = false;
       }
-    }, 2000);
+    }, 2400);
   };
 
   const scheduleInbound = () => {
@@ -494,10 +450,10 @@ async function runWatcherDaemon(opts) {
     clearTimeout(inboundTimer);
     inboundTimer = setTimeout(async () => {
       if (stopped || syncing || !fs.existsSync(outputFile)) return;
+      if (Date.now() - lastSelfWriteAt < 3500) return; // 3.5s self-write cooldown
       try {
         const raw = fs.readFileSync(outputFile, 'utf8');
-        const h = sha1(raw);
-        if (h === lastSelfWriteHash) return; // Self-write suppression
+        if (sha1(raw) === lastSelfWriteHash) return;
         const inb = syncExcalidrawInbound(store, outputFile);
         if (inb.ok && inb.added > 0) {
           inboundCount += inb.added;
@@ -505,100 +461,92 @@ async function runWatcherDaemon(opts) {
             for (const cmd of inb.commands) {
               if (cmd.mode === 'send_now' || cmd.mode === 'new_conversation') {
                 const disp = tryDispatchViaAgyCli(cmd);
-                if (disp.ok) {
-                  await ackExcalidrawCommand(store, {
-                    commandId: cmd.commandId,
-                    status: 'dispatched',
-                    receipt: `agy CLI PID ${disp.pid}`,
-                  });
-                }
+                if (disp.ok) await ackExcalidrawCommand(store, { commandId: cmd.commandId, status: 'dispatched', receipt: `agy CLI PID ${disp.pid}` });
               }
             }
           }
           scheduleOutbound();
         }
-      } catch { /* ignore transient read while Obsidian saves */ }
+      } catch { /* ignore transient save lock */ }
     }, 900);
   };
 
-  const tryWatch = (target, recursive = false, onChange = scheduleOutbound) => {
+  const tryWatch = (target, onChange = scheduleOutbound) => {
     try {
       if (!target || !fs.existsSync(target)) return;
-      const w = fs.watch(target, { recursive }, () => onChange());
-      w.on('error', () => { /* ignore transient fs errors */ });
+      const w = fs.watch(target, { recursive: false }, () => onChange());
+      w.on('error', () => {});
       watchers.push(w);
-    } catch { /* ignore unsupported watch target */ }
+    } catch { /* ignore */ }
   };
 
-  // 1. Swarm canvas state dir
-  tryWatch(dataDir, false, scheduleOutbound);
-  // 2. Antigravity conversations (.db / .db-wal real-time session monitor)
-  tryWatch(CONVERSATIONS_DIR, false, scheduleOutbound);
-  // 3. Antigravity brain dir / task.md / transcript logs
+  tryWatch(dataDir, scheduleOutbound);
+  tryWatch(CONVERSATIONS_DIR, scheduleOutbound);
   if (exportOpts.conversationId) {
-    tryWatch(path.join(BRAIN_DIR, exportOpts.conversationId), false, scheduleOutbound);
-    tryWatch(path.join(BRAIN_DIR, exportOpts.conversationId, '.system_generated', 'logs'), false, scheduleOutbound);
+    tryWatch(path.join(BRAIN_DIR, exportOpts.conversationId), scheduleOutbound);
+    tryWatch(path.join(BRAIN_DIR, exportOpts.conversationId, '.system_generated', 'logs'), scheduleOutbound);
   } else {
-    tryWatch(BRAIN_DIR, false, scheduleOutbound);
+    tryWatch(BRAIN_DIR, scheduleOutbound);
   }
-  // 4. Workspace & git HEAD log
   if (exportOpts.workspaceDir) {
-    tryWatch(exportOpts.workspaceDir, false, scheduleOutbound);
+    tryWatch(exportOpts.workspaceDir, scheduleOutbound);
     const gitHeadLog = path.join(exportOpts.workspaceDir, '.git', 'logs', 'HEAD');
-    if (fs.existsSync(gitHeadLog)) tryWatch(gitHeadLog, false, scheduleOutbound);
+    if (fs.existsSync(gitHeadLog)) tryWatch(gitHeadLog, scheduleOutbound);
   }
-  // 5. Inbound Obsidian Excalidraw file (fast 900ms watch with self-write suppression)
   if (outputFile) {
     const outDir = path.dirname(outputFile);
     const outBase = path.basename(outputFile);
     try {
       if (fs.existsSync(outDir)) {
-        const fw = fs.watch(outDir, (_evt, fname) => {
-          if (!fname || String(fname) === outBase) scheduleInbound();
-        });
-        fw.on('error', () => { /* ignore transient fs errors */ });
+        const fw = fs.watch(outDir, (_evt, fname) => { if (!fname || String(fname) === outBase) scheduleInbound(); });
+        fw.on('error', () => {});
         watchers.push(fw);
       }
     } catch { /* ignore */ }
   }
 
-  // Keep alive cleanly until SIGTERM/SIGINT
-  const keepAlive = setInterval(() => {
-    if (stopped) clearInterval(keepAlive);
-  }, 60000);
+  const keepAlive = setInterval(() => { if (stopped) clearInterval(keepAlive); }, 60000);
+  void keepAlive;
 }
 
 async function runCli() {
   const sub = process.argv[2];
   const opts = parseCliArgs(process.argv.slice(3));
+  const dataDir = path.resolve(opts['data-dir'] || AG_DIR);
+  const store = createStateStore(dataDir);
   if (sub === 'detect-vaults') {
     console.log(JSON.stringify({ ok: true, vaults: detectObsidianVaults() }, null, 2));
     return;
   }
+  if (sub === 'install-script') {
+    const res = installObsidianLiveDrawScript(opts['vault-path'] || '');
+    console.log(JSON.stringify(res, null, 2));
+    process.exit(res.ok ? 0 : 1);
+  }
   if (sub === 'export') {
-    const dataDir = path.resolve(opts['data-dir'] || AG_DIR);
-    const store = createStateStore(dataDir);
     const res = await exportToExcalidraw(store, {
-      targetDir: opts['target-dir'] || '',
-      scope: opts.scope || 'global',
-      conversationId: opts['conversation-id'] || '',
-      projectId: opts['project-id'] || '',
-      workspaceDir: opts['workspace-dir'] || '',
-      alsoRawJson: Boolean(opts['also-raw-json']),
+      targetDir: opts['target-dir'] || '', scope: opts.scope || 'global',
+      conversationId: opts['conversation-id'] || '', projectId: opts['project-id'] || '',
+      workspaceDir: opts['workspace-dir'] || '', alsoRawJson: Boolean(opts['also-raw-json']),
+    });
+    console.log(JSON.stringify(res, null, 2));
+    process.exit(res.ok ? 0 : 1);
+  }
+  if (sub === 'animate-draw') {
+    const res = await animateExcalidrawDraw(store, {
+      targetDir: opts['target-dir'] || '', scope: opts.scope || 'global',
+      conversationId: opts['conversation-id'] || '', projectId: opts['project-id'] || '',
+      workspaceDir: opts['workspace-dir'] || '', alsoRawJson: Boolean(opts['also-raw-json']),
+      beatDelayMs: opts['beat-delay-ms'] || 450,
     });
     console.log(JSON.stringify(res, null, 2));
     process.exit(res.ok ? 0 : 1);
   }
   if (sub === 'start-watch') {
-    const dataDir = path.resolve(opts['data-dir'] || AG_DIR);
-    const store = createStateStore(dataDir);
     const res = await startExcalidrawWatcher(store, {
-      targetDir: opts['target-dir'] || '',
-      scope: opts.scope || 'global',
-      conversationId: opts['conversation-id'] || '',
-      projectId: opts['project-id'] || '',
-      workspaceDir: opts['workspace-dir'] || '',
-      alsoRawJson: Boolean(opts['also-raw-json']),
+      targetDir: opts['target-dir'] || '', scope: opts.scope || 'global',
+      conversationId: opts['conversation-id'] || '', projectId: opts['project-id'] || '',
+      workspaceDir: opts['workspace-dir'] || '', alsoRawJson: Boolean(opts['also-raw-json']),
       autoDispatchCli: Boolean(opts['auto-dispatch-cli']),
     });
     console.log(JSON.stringify(res, null, 2));
@@ -608,7 +556,7 @@ async function runCli() {
     await runWatcherDaemon(opts);
     return;
   }
-  console.log(JSON.stringify({ ok: false, error: 'Usage: excalidraw-mirror.mjs <detect-vaults|export|start-watch|watch> [options]' }));
+  console.log(JSON.stringify({ ok: false, error: 'Usage: excalidraw-mirror.mjs <detect-vaults|install-script|export|animate-draw|start-watch|watch> [options]' }));
   process.exit(1);
 }
 

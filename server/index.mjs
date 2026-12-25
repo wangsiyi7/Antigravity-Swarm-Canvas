@@ -19,6 +19,8 @@ import {
 import { getNativeSwarmDetail } from './swarm-reader.mjs';
 import {
   exportToExcalidraw,
+  animateExcalidrawDraw,
+  installObsidianLiveDrawScript,
   startExcalidrawWatcher,
   stopExcalidrawWatcher,
   listExcalidrawWatchers,
@@ -334,6 +336,8 @@ server.tool(
       'restore_sidebar',
       'update_node_meta',
       'excalidraw_export',
+      'excalidraw_animate_draw',
+      'excalidraw_install_script',
       'excalidraw_watch_start',
       'excalidraw_watch_stop',
       'excalidraw_status',
@@ -375,6 +379,8 @@ server.tool(
     commandStatus: z.enum(['pending', 'synced_composer', 'dispatched', 'dismissed']).optional(),
     receipt: z.string().optional(),
     autoDispatchCli: z.boolean().optional(),
+    beatDelayMs: z.number().min(20).max(2000).optional(),
+    vaultPath: z.string().optional(),
   },
   async (args) => {
     let res;
@@ -444,6 +450,20 @@ server.tool(
           workspaceDir: args.workspaceDir,
           alsoRawJson: Boolean(args.alsoRawJson),
         });
+        break;
+      case 'excalidraw_animate_draw':
+        res = await animateExcalidrawDraw(store, {
+          targetDir: args.targetDir,
+          scope: args.scope || 'global',
+          conversationId: args.conversationId,
+          projectId: args.projectId || args.zoneId,
+          workspaceDir: args.workspaceDir,
+          alsoRawJson: Boolean(args.alsoRawJson),
+          beatDelayMs: args.beatDelayMs,
+        });
+        break;
+      case 'excalidraw_install_script':
+        res = installObsidianLiveDrawScript(args.vaultPath || '');
         break;
       case 'excalidraw_watch_start':
         res = await startExcalidrawWatcher(store, {
@@ -622,7 +642,8 @@ server.tool(
   {
     action: z.enum([
       'build_context_bundle', 'spawn_from_nodes', 'dispatch_steward', 'refresh_quota', 'hide_sidebar', 'restore_sidebar',
-      'excalidraw_export', 'excalidraw_watch_start', 'excalidraw_watch_stop', 'excalidraw_status',
+      'excalidraw_export', 'excalidraw_animate_draw', 'excalidraw_install_script',
+      'excalidraw_watch_start', 'excalidraw_watch_stop', 'excalidraw_status',
       'excalidraw_poll_commands', 'excalidraw_ack_command',
     ]),
     nodeIds: z.array(z.string()).optional(),
@@ -651,6 +672,8 @@ server.tool(
     commandStatus: z.enum(['pending', 'synced_composer', 'dispatched', 'dismissed']).optional(),
     receipt: z.string().optional(),
     autoDispatchCli: z.boolean().optional(),
+    beatDelayMs: z.number().min(20).max(2000).optional(),
+    vaultPath: z.string().optional(),
   },
   async (args) => {
     let res;
@@ -691,6 +714,18 @@ server.tool(
         workspaceDir: args.workspaceDir,
         alsoRawJson: Boolean(args.alsoRawJson),
       });
+    } else if (args.action === 'excalidraw_animate_draw') {
+      res = await animateExcalidrawDraw(store, {
+        targetDir: args.targetDir,
+        scope: args.scope || 'global',
+        conversationId: args.conversationId,
+        projectId: args.projectId,
+        workspaceDir: args.workspaceDir,
+        alsoRawJson: Boolean(args.alsoRawJson),
+        beatDelayMs: args.beatDelayMs,
+      });
+    } else if (args.action === 'excalidraw_install_script') {
+      res = installObsidianLiveDrawScript(args.vaultPath || '');
     } else if (args.action === 'excalidraw_watch_start') {
       res = await startExcalidrawWatcher(store, {
         targetDir: args.targetDir,

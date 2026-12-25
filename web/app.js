@@ -1582,20 +1582,23 @@ async function openExcalidrawDialog(ctx = {}) {
 }
 
 async function runExcalidrawAction(action) {
-  const btn = action === 'excalidraw_export' ? $('btn-excal-export') : $('btn-excal-watch');
+  const btn = action === 'excalidraw_export' ? $('btn-excal-export') : (action === 'excalidraw_animate_draw' ? $('btn-excal-animate') : $('btn-excal-watch'));
   const st = $('excal-status-line');
   if (btn) btn.disabled = true;
   try {
-    const res = await app.callServerTool({ name: 'app_a2a_action', arguments: { action, ...getExcalidrawFormArgs() } });
+    const args = { action, ...getExcalidrawFormArgs() };
+    if (action === 'excalidraw_animate_draw') args.beatDelayMs = 450;
+    const res = await app.callServerTool({ name: 'app_a2a_action', arguments: args });
     const sc = res?.structuredContent;
     if (sc?.ok) {
       const stats = sc.stats || sc.initialStats || {};
       const out = sc.outputFile || sc.watcher?.outputFile || '';
+      const modeLbl = action === 'excalidraw_export' ? '已增量导出' : (action === 'excalidraw_animate_draw' ? `已完成 ${sc.beatCount || ''} 节拍动态绘制` : '已启动独立监控');
       if (st) {
         st.hidden = false;
-        st.textContent = `${action === 'excalidraw_export' ? '已增量导出' : '已启动独立监控'}：${out}（保留手绘 ${stats.preservedUserCount ?? 0} · 新增 ${stats.addedCount ?? 0} · 总元素 ${stats.totalElements ?? 0}）`;
+        st.textContent = `${modeLbl}：${out}（原型 ${sc.archetype || stats.archetype || 'global'} · 保留手绘 ${stats.preservedUserCount ?? 0} · 总元素 ${stats.totalElements ?? 0}）`;
       }
-      showToast(action === 'excalidraw_export' ? 'Excalidraw 无损镜像已更新' : `已启动独立监控进程 PID ${sc.watcher?.pid || ''}`, 'ok');
+      showToast(action === 'excalidraw_watch_start' ? `已启动独立监控进程 PID ${sc.watcher?.pid || ''}` : `${modeLbl}`, 'ok');
       await refreshExcalidrawStatus();
     } else {
       showToast(sc?.error || '操作失败', 'err');
@@ -1785,6 +1788,7 @@ function openContextMenu(e) {
       { label: '注入当前输入框', run: () => injectNodesIntoCurrentChat([nid]) },
       { label: '发起 A2A 引用连线', kbd: 'C', run: () => { setToolMode('wire'); startWireDrag(nid, null, $('viewport')); } },
       { label: '导出到 Obsidian Excalidraw', run: () => openExcalidrawDialog({ scope: 'conversation', conversationId: nid }) },
+      { label: '动态转译此会话长链到 Excalidraw', run: async () => { await openExcalidrawDialog({ scope: 'conversation', conversationId: nid }); await runExcalidrawAction('excalidraw_animate_draw'); } },
       { sep: true },
       { label: node?.pinned ? '取消置顶' : '置顶此节点', run: async () => { await app.callServerTool({ name: 'app_reassign_zone', arguments: { conversationId: nid, pinned: !node?.pinned } }); await refreshGraph(false, true); } },
       { label: node?.archived ? '从归档恢复至左侧' : '无损归档隐藏', danger: !node?.archived, run: async () => { await app.callServerTool({ name: 'app_reassign_zone', arguments: { conversationId: nid, archived: !node?.archived } }); await refreshGraph(false, true); } },
@@ -2562,6 +2566,7 @@ function bindUiControls() {
     if (e.target.value) $('excal-target-input').value = e.target.value;
   });
   $('btn-excal-export')?.addEventListener('click', () => runExcalidrawAction('excalidraw_export'));
+  $('btn-excal-animate')?.addEventListener('click', () => runExcalidrawAction('excalidraw_animate_draw'));
   $('btn-excal-watch')?.addEventListener('click', () => runExcalidrawAction('excalidraw_watch_start'));
   $('excal-watchers-list')?.addEventListener('click', async (e) => {
     const sb = e.target.closest('[data-excal-stop]');

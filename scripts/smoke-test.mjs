@@ -87,7 +87,7 @@ async function run() {
     const htmlBytes = Buffer.byteLength(item.text, 'utf8');
     assert(htmlBytes > 10000 && htmlBytes < 600 * 1024, `app.html bad size: ${htmlBytes}`);
     assert(!item.text.includes('/*__INLINE_JS__*/') && !item.text.includes('/*__INLINE_CSS__*/'), 'unreplaced bundle markers');
-    for (const reqId of ['tool-dock', 'marquee-box', 'guides-layer', 'dlg-cmd', 'swarm-pulse-btn', 'starfield-canvas', 'dlg-overview', 'dlg-steward', 'exec-hud', 'sky-popover', 'dlg-swarm-board', 'replay-bar', 'btn-native-swarms', 'sb-graph-svg', 'chk-follow-light', 'btn-new-session', 'ctx-menu', 'notes-layer', 'dlg-shortcuts', 'btn-redo', 'btn-tool-lock', 'btn-excal-mirror', 'dlg-excalidraw', 'excal-inbox-list', 'excal-auto-send-chk']) {
+    for (const reqId of ['tool-dock', 'marquee-box', 'guides-layer', 'dlg-cmd', 'swarm-pulse-btn', 'starfield-canvas', 'dlg-overview', 'dlg-steward', 'exec-hud', 'sky-popover', 'dlg-swarm-board', 'replay-bar', 'btn-native-swarms', 'sb-graph-svg', 'chk-follow-light', 'btn-new-session', 'ctx-menu', 'notes-layer', 'dlg-shortcuts', 'btn-redo', 'btn-tool-lock', 'btn-excal-mirror', 'dlg-excalidraw', 'excal-inbox-list', 'excal-auto-send-chk', 'btn-excal-animate']) {
       assert(item.text.includes(`id="${reqId}"`), `missing UI component id="${reqId}"`);
     }
     assert(item.text.includes('data-tool="hand"') && item.text.includes('data-tool="create"') && item.text.includes('data-tool="note"') && item.text.includes('data-spawn-mode="blank"'), 'missing v4.0 Excalidraw tools / blank session UI');
@@ -306,9 +306,12 @@ async function run() {
     assert(mDraw, 'excalidraw markdown missing json block');
     const parsedDoc = JSON.parse(mDraw[2]);
 
-    // Assert native v2 components: frame, ellipse, diamond, inbox-zone
+    // Assert native v2 components: frame, ellipse, diamond, image(embedded SVG), groupIds, drawOrder, inbox-zone
     const elTypes = new Set(parsedDoc.elements.map((e) => e.type));
-    assert(elTypes.has('frame') && elTypes.has('ellipse') && elTypes.has('diamond'), `missing native Excalidraw types: ${Array.from(elTypes).join(',')}`);
+    assert(elTypes.has('frame') && elTypes.has('ellipse') && elTypes.has('diamond') && elTypes.has('image'), `missing native Excalidraw v6.0 types: ${Array.from(elTypes).join(',')}`);
+    assert(Object.keys(parsedDoc.files || {}).length >= 2, 'expected >= 2 embedded SVG files in Excalidraw doc');
+    assert(parsedDoc.elements.some((e) => Array.isArray(e.groupIds) && e.groupIds.length > 0), 'expected grouped composite elements');
+    assert(parsedDoc.elements.some((e) => Number(e.customData?.drawOrder) > 0 && Number(e.customData?.beat) > 0), 'expected beat/drawOrder metadata');
     const inboxZone = parsedDoc.elements.find((e) => e.customData?.kind === 'inbox-zone');
     assert(inboxZone, 'missing inbox-zone element');
     assert(parsedDoc.elements.filter((e) => e.type === 'frame').length === 5, 'expected 5 native frames');
@@ -360,6 +363,17 @@ async function run() {
     const checkMoved = parsedDoc2.elements.find((e) => e.id === movedCard.id);
     assert(checkMoved && checkMoved.x === savedMovedX, 'user-moved managed card position lost!');
     console.log('[OK] excalidraw v5.1 (5 frames + LZ-String + bidirectional cmd + receipt + non-destructive merge) passed');
+
+    // Verify conversation-scoped de-templated storyboard + animate-draw keeping user elements
+    const convSample = g.nodes.find((n) => n.stepCount >= 10) || g.nodes[0];
+    const animRes = await rpc('tools/call', {
+      name: 'app_a2a_action',
+      arguments: { action: 'excalidraw_animate_draw', targetDir: excalDir, scope: 'conversation', conversationId: convSample.id, beatDelayMs: 25 },
+    });
+    const animSc = animRes.structuredContent;
+    assert(animSc?.ok === true && animSc.beatCount >= 3 && fs.existsSync(animSc.outputFile), `excalidraw_animate_draw failed: ${JSON.stringify(animSc)}`);
+    assert(animSc.archetype !== 'global_atlas', `expected dynamic conversation archetype, got ${animSc.archetype}`);
+    console.log('[OK] excalidraw v6.0 storyboard + animate_draw passed (archetype=%s, beats=%d, images=%d, grouped=%d)', animSc.archetype, animSc.beatCount, animSc.stats.imageCount, animSc.stats.groupedCount);
 
     // Verify watcher alive -> stop cleanly
     await new Promise((r) => setTimeout(r, 300));
