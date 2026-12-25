@@ -128,11 +128,22 @@ async function run() {
     assert(bRes.structuredContent?.ok === true && bRes.structuredContent.markdown.length > 100, 'context_bundle failed');
     console.log('[OK] context_bundle: count=%d, chars=%d', bRes.structuredContent.count, bRes.structuredContent.markdown.length);
 
-    // Edge CRUD check
-    const eCreate = await rpc('tools/call', { name: 'app_manage_edge', arguments: { action: 'upsert', source: g.nodes[0].id, target: g.nodes[1].id, type: 'feeds_context', label: 'smoke-test' } });
+    // Edge CRUD check (handle transient sqlite-fallback -> live-ls cold-start switch)
+    let eSrc = g.nodes[0].id;
+    let eDst = g.nodes[1].id;
+    let eCreate = await rpc('tools/call', { name: 'app_manage_edge', arguments: { action: 'upsert', source: eSrc, target: eDst, type: 'feeds_context', label: 'smoke-test' } });
     assert(eCreate.structuredContent?.ok === true, 'edge upsert failed');
-    const edgeId = eCreate.structuredContent.edge.id;
-    const g2 = (await rpc('tools/call', { name: 'app_get_graph', arguments: {} })).structuredContent;
+    let edgeId = eCreate.structuredContent.edge.id;
+    let g2 = (await rpc('tools/call', { name: 'app_get_graph', arguments: {} })).structuredContent;
+    if (!g2.edges.some((e) => e.id === edgeId) && g2.dataSource !== g.dataSource && g2.nodes?.length >= 2) {
+      await rpc('tools/call', { name: 'app_manage_edge', arguments: { action: 'delete', edgeId, origin: 'manual' } });
+      eSrc = g2.nodes[0].id;
+      eDst = g2.nodes[1].id;
+      eCreate = await rpc('tools/call', { name: 'app_manage_edge', arguments: { action: 'upsert', source: eSrc, target: eDst, type: 'feeds_context', label: 'smoke-test' } });
+      assert(eCreate.structuredContent?.ok === true, 'edge retry upsert failed');
+      edgeId = eCreate.structuredContent.edge.id;
+      g2 = (await rpc('tools/call', { name: 'app_get_graph', arguments: {} })).structuredContent;
+    }
     assert(g2.edges.some((e) => e.id === edgeId), 'created edge missing after reload');
     const eDel = await rpc('tools/call', { name: 'app_manage_edge', arguments: { action: 'delete', edgeId, origin: 'manual' } });
     assert(eDel.structuredContent?.ok === true, 'edge delete failed');

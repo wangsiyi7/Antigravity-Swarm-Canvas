@@ -1,13 +1,14 @@
-// Zero-dependency Obsidian Excalidraw adaptive 5-frame dashboard compiler & bidirectional extractor (v5.1)
-// Supports both uncompressed ```json and LZ-String ```compressed-json Drawing blocks.
-// Native Excalidraw v2 elements: frame, rectangle, ellipse, diamond, arrow, text, file:/// links.
-// 5 Frames:
-//   01 · 会话与蜂群拓扑 (Conversation / Swarm Topology + status ellipses + hub diamonds)
-//   02 · 开发进程与里程碑 (Native progress bar + task.md + artifacts + git status/log)
-//   03 · 代码架构与文件树 (Entry diamond + arrow tree + 2-level modules with file links)
-//   04 · 实时 Session 文件监控流 (.db / .db-wal sizes + transcript.jsonl tail events)
-//   05 · 双向指令收件箱 -> Antigravity 对话框 (inbox-zone + sync receipts queue)
-// Preserves 100% of user hand-drawn elements and user-moved managed coordinates.
+// Zero-dependency Obsidian Excalidraw Studio War Room compiler & bidirectional extractor (v5.2)
+// Full native Excalidraw v2 expressiveness:
+//   - 3 font families (1: Hand-drawn display, 2: Sans UI, 3: Monospace code/KPIs)
+//   - Mixed fillStyle (solid / hachure / cross-hatch) & roughness (0 crisp / 1 organic)
+//   - 3D offset shadows, accent strips, sticky-note fold lines, freedraw hero swoosh,
+//     closed hexagon polygons (swarm badges), dual-ring Swarm Core, pipeline diagram,
+//     10-segment progress bar, vertical git timeline, horizontal storage bar chart,
+//     dark terminal transcript card, curved arrows with dot/bar/triangle arrowheads & labels.
+//   - Open Color Studio Light palette (#f8fafc, theme: "light") — auto-inverts cleanly in Dark Mode.
+//   - Supports both ```json and LZ-String ```compressed-json Drawing blocks.
+//   - Non-destructive merge preserves 100% of user elements & moved managed card coordinates.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -28,6 +29,25 @@ const IGNORE_DIRS = new Set([
   'node_modules', '.git', '.hg', '.svn', 'dist', 'build', 'out', '.next',
   '.data', '__pycache__', '.venv', 'venv', 'target', '.obsidian', 'coverage',
 ]);
+
+// Open Color Studio high-contrast palette (light native)
+const PAL = {
+  bg: '#f8fafc',
+  cardBg: '#ffffff',
+  shadow: '#dce3ec',
+  ink: '#1e293b',
+  muted: '#475569',
+  subtle: '#64748b',
+  line: '#cbd5e1',
+  blue: { stroke: '#1971c2', bg: '#e7f5ff', accent: '#228be6' },
+  green: { stroke: '#2f9e44', bg: '#ebfbee', accent: '#40c057' },
+  amber: { stroke: '#e67700', bg: '#fff9db', accent: '#fab005' },
+  violet: { stroke: '#6741d9', bg: '#f3f0ff', accent: '#7950f2' },
+  rose: { stroke: '#c92a2a', bg: '#fff5f5', accent: '#fa5252' },
+  cyan: { stroke: '#0c8599', bg: '#e3fafc', accent: '#15aabf' },
+  slate: { stroke: '#495057', bg: '#f1f3f5', accent: '#868e96' },
+  terminal: { stroke: '#334155', bg: '#0f172a', text: '#e2e8f0', cyan: '#38bdf8', green: '#4ade80', amber: '#fbbf24' },
+};
 
 function shortHash(input, len = 8) {
   return crypto.createHash('sha1').update(String(input || '')).digest('hex').slice(0, len);
@@ -64,7 +84,7 @@ function lzDecompress(length, resetValue, getNextValue) {
 
   const readBits = (count) => {
     let bits = 0;
-    let maxpower = 1 << count;
+    const maxpower = 1 << count;
     let power = 1;
     while (power !== maxpower) {
       const resb = data.val & data.position;
@@ -138,8 +158,6 @@ export function decompressFromBase64(input) {
 
 function lzCompress(uncompressed, bitsPerChar, getCharFromInt) {
   if (uncompressed == null) return '';
-  let i;
-  let value;
   const contextDict = Object.create(null);
   const contextDictToCreate = Object.create(null);
   let contextC = '';
@@ -293,11 +311,12 @@ export function detectObsidianVaults() {
 }
 
 // ---------------------------------------------------------------------------
-// Live Data Readers (task.md, artifacts, workspace, git, .db-wal, transcript)
+// Smart Live Data Readers (prioritize workspace-matched task.md)
 // ---------------------------------------------------------------------------
 
-function findMostRecentBrainTask(preferredConvId = '') {
+function findSmartBrainTask(preferredConvId = '', workspaceDir = '', runningIds = []) {
   const tryDir = (id) => {
+    if (!id) return null;
     const dir = path.join(BRAIN_DIR, id);
     if (!fs.existsSync(dir)) return null;
     const taskPath = path.join(dir, 'task.md');
@@ -311,25 +330,44 @@ function findMostRecentBrainTask(preferredConvId = '') {
     if (hit) return hit;
   }
 
-  let best = null;
+  const wsName = workspaceDir ? path.basename(workspaceDir).toLowerCase() : '';
+  let wsMatch = null;
+  let newest = null;
+
   try {
-    if (!fs.existsSync(BRAIN_DIR)) return null;
-    for (const name of fs.readdirSync(BRAIN_DIR)) {
-      if (!/^[0-9a-f-]{8,}$/i.test(name)) continue;
-      const taskPath = path.join(BRAIN_DIR, name, 'task.md');
-      try {
-        const st = fs.statSync(taskPath);
-        if (!best || st.mtimeMs > best.mtime) {
-          best = { convId: name, dir: path.join(BRAIN_DIR, name), taskPath, mtime: st.mtimeMs };
+    if (fs.existsSync(BRAIN_DIR)) {
+      const candidates = [];
+      for (const name of fs.readdirSync(BRAIN_DIR)) {
+        if (!/^[0-9a-f-]{8,}$/i.test(name)) continue;
+        const taskPath = path.join(BRAIN_DIR, name, 'task.md');
+        try {
+          const st = fs.statSync(taskPath);
+          candidates.push({ convId: name, dir: path.join(BRAIN_DIR, name), taskPath, mtime: st.mtimeMs });
+        } catch { /* ignore */ }
+      }
+      candidates.sort((a, b) => b.mtime - a.mtime);
+      newest = candidates[0] || null;
+
+      if (wsName) {
+        for (const c of candidates.slice(0, 24)) {
+          try {
+            const sample = fs.readFileSync(c.taskPath, 'utf8').slice(0, 2000).toLowerCase();
+            if (sample.includes(wsName)) { wsMatch = c; break; }
+          } catch { /* ignore */ }
         }
-      } catch { /* no task.md */ }
+      }
+      if (!wsMatch && runningIds.length) {
+        const runHit = candidates.find((c) => runningIds.includes(c.convId));
+        if (runHit) return runHit;
+      }
     }
   } catch { /* ignore */ }
-  return best;
+
+  return wsMatch || newest;
 }
 
-function readProgressSnapshot(conversationId = '') {
-  const target = findMostRecentBrainTask(conversationId);
+function readProgressSnapshot(conversationId = '', workspaceDir = '', runningIds = []) {
+  const target = findSmartBrainTask(conversationId, workspaceDir, runningIds);
   const items = [];
   const artifacts = [];
   let done = 0;
@@ -344,7 +382,7 @@ function readProgressSnapshot(conversationId = '') {
         const m = t.match(/^[-*]\s+\[([ xX/])\]\s+(.*)$/);
         if (!m) continue;
         const mark = m[1].toLowerCase();
-        const text = m[2].trim().slice(0, 72);
+        const text = m[2].trim().replace(/`/g, '').slice(0, 56);
         if (mark === 'x') { done += 1; items.push({ status: 'done', text }); }
         else if (mark === '/') { doing += 1; items.push({ status: 'doing', text }); }
         else { todo += 1; items.push({ status: 'todo', text }); }
@@ -363,19 +401,21 @@ function readProgressSnapshot(conversationId = '') {
 
   const total = done + doing + todo;
   const pct = total > 0 ? Math.round(((done + doing * 0.5) / total) * 100) : 0;
-  return { convId: target?.convId || '', items: items.slice(0, 10), artifacts, done, doing, todo, total, pct };
+  return { convId: target?.convId || '', shortId: (target?.convId || '').slice(0, 8), items: items.slice(0, 5), artifacts, done, doing, todo, total, pct };
 }
 
 function readWorkspaceSnapshot(workspaceDir) {
-  const result = { modules: [], gitCommits: [], gitStatus: [], valid: false, rootName: '' };
+  const result = { coreModules: [], metaModules: [], gitCommits: [], gitStatus: [], valid: false, rootName: '' };
   if (!workspaceDir || !fs.existsSync(workspaceDir)) return result;
   result.valid = true;
   result.rootName = path.basename(workspaceDir) || workspaceDir;
 
+  const coreNames = new Set(['server', 'web', 'src', 'app', 'lib', 'packages', 'api', 'core', 'components']);
+  const allMods = [];
   try {
     const entries = fs.readdirSync(workspaceDir, { withFileTypes: true });
     for (const ent of entries) {
-      if (result.modules.length >= 12) break;
+      if (allMods.length >= 16) break;
       if (ent.name.startsWith('.') || IGNORE_DIRS.has(ent.name)) continue;
       const fullPath = path.join(workspaceDir, ent.name);
       if (ent.isDirectory()) {
@@ -385,49 +425,47 @@ function readWorkspaceSnapshot(workspaceDir) {
             .filter((c) => !c.name.startsWith('.') && !IGNORE_DIRS.has(c.name))
             .map((c) => (c.isDirectory() ? `${c.name}/` : c.name));
         } catch { /* ignore */ }
-        result.modules.push({
+        allMods.push({
           name: `${ent.name}/`,
           fileCount: children.length,
-          detail: children.length ? children.slice(0, 4).join(', ') : 'empty',
-          path: fullPath,
+          detail: children.length ? children.slice(0, 3).join(', ') : 'empty',
           url: toFileUrl(fullPath),
-          kind: 'dir',
+          kind: coreNames.has(ent.name.toLowerCase()) ? 'core' : 'meta',
         });
       } else if (ent.isFile() && /\.(mjs|js|ts|tsx|py|go|rs|json|md|html|css)$/i.test(ent.name)) {
+        if (ent.name === 'package-lock.json') continue;
         let sizeKB = 0;
         try { sizeKB = Math.max(1, Math.round(fs.statSync(fullPath).size / 1024)); } catch { /* ignore */ }
-        result.modules.push({
+        allMods.push({
           name: ent.name,
           fileCount: 1,
           detail: `${sizeKB} KB`,
-          path: fullPath,
           url: toFileUrl(fullPath),
-          kind: 'file',
+          kind: /\.(mjs|js|ts|py|go|rs)$/i.test(ent.name) ? 'core' : 'meta',
         });
       }
     }
   } catch { /* ignore */ }
 
+  result.coreModules = allMods.filter((m) => m.kind === 'core').slice(0, 5);
+  result.metaModules = allMods.filter((m) => m.kind !== 'core').slice(0, 6);
+  if (result.coreModules.length === 0 && result.metaModules.length > 0) {
+    result.coreModules = result.metaModules.slice(0, 3);
+    result.metaModules = result.metaModules.slice(3, 8);
+  }
+
   try {
-    const gitOut = execFileSync('git', ['log', '-n', '6', '--oneline'], {
-      cwd: workspaceDir,
-      encoding: 'utf8',
-      timeout: 2500,
-      windowsHide: true,
-      stdio: ['ignore', 'pipe', 'ignore'],
+    const gitOut = execFileSync('git', ['log', '-n', '5', '--oneline'], {
+      cwd: workspaceDir, encoding: 'utf8', timeout: 2500, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();
-    if (gitOut) result.gitCommits = gitOut.split(/\r?\n/).slice(0, 6).map((l) => l.slice(0, 72));
+    if (gitOut) result.gitCommits = gitOut.split(/\r?\n/).slice(0, 5).map((l) => l.slice(0, 44));
   } catch { /* ignore */ }
 
   try {
     const statusOut = execFileSync('git', ['status', '--short'], {
-      cwd: workspaceDir,
-      encoding: 'utf8',
-      timeout: 2500,
-      windowsHide: true,
-      stdio: ['ignore', 'pipe', 'ignore'],
+      cwd: workspaceDir, encoding: 'utf8', timeout: 2500, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();
-    if (statusOut) result.gitStatus = statusOut.split(/\r?\n/).slice(0, 12).map((l) => l.trim().slice(0, 64));
+    if (statusOut) result.gitStatus = statusOut.split(/\r?\n/).slice(0, 12).map((l) => l.trim().slice(0, 48));
   } catch { /* ignore */ }
 
   return result;
@@ -448,17 +486,17 @@ function readTranscriptTail(conversationId, maxBytes = 32768) {
     fs.readSync(fd, buf, 0, len, start);
     fs.closeSync(fd);
     const lines = buf.toString('utf8').split(/\r?\n/).filter(Boolean);
-    for (let i = lines.length - 1; i >= 0 && events.length < 4; i--) {
+    for (let i = lines.length - 1; i >= 0 && events.length < 5; i--) {
       try {
         const obj = JSON.parse(lines[i]);
-        const role = String(obj.role || obj.type || 'evt');
+        const role = String(obj.role || obj.type || 'evt').slice(0, 8);
         let txt = '';
         if (typeof obj.content === 'string') txt = obj.content;
         else if (typeof obj.text === 'string') txt = obj.text;
         else if (Array.isArray(obj.content)) txt = obj.content.map((p) => p?.text || p?.type || '').join(' ');
         else if (obj.tool_name || obj.name) txt = `[tool] ${obj.tool_name || obj.name}`;
         txt = String(txt || '').replace(/\s+/g, ' ').trim();
-        if (txt) events.push(`${role.slice(0, 10)}: ${txt.slice(0, 56)}`);
+        if (txt) events.push(`> ${role}: ${txt.slice(0, 32)}`);
       } catch { /* skip partial first line */ }
     }
   } catch { /* ignore */ }
@@ -467,6 +505,7 @@ function readTranscriptTail(conversationId, maxBytes = 32768) {
 
 function readSessionFileMonitors(focusConvId = '') {
   const sessions = [];
+  let totalSizeMB = 0;
   try {
     if (fs.existsSync(CONVERSATIONS_DIR)) {
       const entries = [];
@@ -475,18 +514,22 @@ function readSessionFileMonitors(focusConvId = '') {
         const fp = path.join(CONVERSATIONS_DIR, name);
         try {
           const st = fs.statSync(fp);
-          entries.push({ name, path: fp, sizeMB: (st.size / 1048576).toFixed(2), mtimeMs: st.mtimeMs });
+          entries.push({ name, path: fp, sizeMB: st.size / 1048576, mtimeMs: st.mtimeMs });
         } catch { /* ignore */ }
       }
       entries.sort((a, b) => b.mtimeMs - a.mtimeMs);
       for (const e of entries.slice(0, 6)) {
+        totalSizeMB += e.sizeMB;
         const t = new Date(e.mtimeMs).toLocaleTimeString('zh-CN', { hour12: false });
         const id = e.name.replace(/\.db(-wal)?$/i, '').slice(0, 8);
         const kind = e.name.endsWith('-wal') ? 'WAL' : 'DB';
         sessions.push({
           key: `sess:${e.name}`,
-          label: `${id} [${kind}] ${e.sizeMB} MB`,
-          sub: `更新 ${t}`,
+          id,
+          kind,
+          sizeMB: e.sizeMB,
+          label: `${id} [${kind}]`,
+          sizeText: `${e.sizeMB.toFixed(1)} MB · ${t}`,
           isWal: kind === 'WAL',
           url: toFileUrl(e.path),
         });
@@ -495,33 +538,21 @@ function readSessionFileMonitors(focusConvId = '') {
   } catch { /* ignore */ }
 
   const tailEvents = readTranscriptTail(focusConvId || '');
-  return { sessions, tailEvents };
+  return { sessions, totalSizeMB: Number(totalSizeMB.toFixed(1)), tailEvents };
 }
 
 // ---------------------------------------------------------------------------
-// Native Excalidraw v2 Element Factories
+// Rich Native Excalidraw v2 Element Factories
 // ---------------------------------------------------------------------------
-
-function estimateTextBox(text, fontSize = 14) {
-  const lines = String(text || '').split('\n');
-  const maxUnits = Math.max(4, ...lines.map((l) => {
-    let u = 0;
-    for (const ch of l) u += ch.charCodeAt(0) > 127 ? 1.85 : 1.0;
-    return u;
-  }));
-  const width = Math.max(96, Math.min(340, Math.round(maxUnits * fontSize * 0.62)));
-  const height = Math.max(fontSize + 8, Math.round(lines.length * fontSize * 1.32));
-  return { width, height };
-}
 
 function makeBaseEl(partial) {
   const seed = Math.abs(parseInt(shortHash(partial.id, 8), 16) || 1);
   return {
     angle: 0,
-    strokeColor: '#38bdf8',
+    strokeColor: PAL.ink,
     backgroundColor: 'transparent',
     fillStyle: 'solid',
-    strokeWidth: 1,
+    strokeWidth: 1.5,
     strokeStyle: 'solid',
     roughness: 0,
     opacity: 100,
@@ -540,191 +571,317 @@ function makeBaseEl(partial) {
   };
 }
 
+function makeText({ key, lane, parentKey = null, x, y, w = 220, h = 24, text, color = PAL.ink, fontSize = 13, fontFamily = 2, align = 'left', vAlign = 'top', containerId = null, kind = 'label', lineHeight = 1.28 }) {
+  const lines = Math.max(1, String(text || '').split('\n').length);
+  return makeBaseEl({
+    id: `asc_t_${shortHash(key, 10)}`,
+    type: 'text',
+    x, y, width: w, height: Math.max(h, Math.round(lines * fontSize * lineHeight)),
+    strokeColor: color,
+    backgroundColor: 'transparent',
+    roundness: null,
+    text,
+    fontSize,
+    fontFamily,
+    textAlign: align,
+    verticalAlign: vAlign,
+    containerId,
+    originalText: text,
+    lineHeight,
+    customData: { managedBy: MANAGED_BY, key, lane, kind, parentKey },
+  });
+}
+
 function makeFrame({ key, lane, x, y, w, h, name }) {
   return makeBaseEl({
     id: `asc_f_${shortHash(key, 10)}`,
     type: 'frame',
     name,
-    x,
-    y,
-    width: w,
-    height: h,
-    strokeColor: '#64748b',
+    x, y, width: w, height: h,
+    strokeColor: PAL.line,
     backgroundColor: 'transparent',
     roundness: null,
     customData: { managedBy: MANAGED_BY, key, lane, kind: 'frame' },
   });
 }
 
-function makeCard({ key, lane, x, y, w = 248, h = 72, text, stroke, bg, textColor = '#f8fafc', fontSize = 13, link = null, kind = 'card', strokeStyle = 'solid', strokeWidth = 1.5 }) {
-  const rectId = `asc_r_${shortHash(key, 10)}`;
-  const textId = `asc_t_${shortHash(`${key}:txt`, 10)}`;
-  const tb = estimateTextBox(text, fontSize);
-  const ty = y + Math.max(8, Math.round((h - tb.height) / 2));
-
-  const rect = makeBaseEl({
-    id: rectId,
+function makeShadowRect({ key, lane, parentKey, x, y, w, h, dx = 5, dy = 5, color = PAL.shadow }) {
+  return makeBaseEl({
+    id: `asc_sh_${shortHash(key, 10)}`,
     type: 'rectangle',
-    x,
-    y,
-    width: w,
-    height: h,
+    x: x + dx, y: y + dy, width: w, height: h,
+    strokeColor: 'transparent',
+    backgroundColor: color,
+    fillStyle: 'solid',
+    strokeWidth: 0,
+    roughness: 0,
+    opacity: 75,
+    customData: { managedBy: MANAGED_BY, key, lane, kind: 'shadow', parentKey },
+  });
+}
+
+function makeHexPolygon({ key, lane, parentKey = null, cx, cy, r = 13, stroke = PAL.amber.stroke, bg = PAL.amber.bg }) {
+  const pts = [];
+  for (let i = 0; i <= 6; i++) {
+    const ang = (Math.PI / 3) * i - Math.PI / 6;
+    pts.push([Math.round(Math.cos(ang) * r), Math.round(Math.sin(ang) * r)]);
+  }
+  return makeBaseEl({
+    id: `asc_hx_${shortHash(key, 10)}`,
+    type: 'line',
+    x: cx, y: cy, width: r * 2, height: r * 2,
     strokeColor: stroke,
     backgroundColor: bg,
+    fillStyle: 'solid',
+    strokeWidth: 1.6,
+    roughness: 0,
+    roundness: null,
+    points: pts,
+    lastCommittedPoint: null,
+    startArrowhead: null,
+    endArrowhead: null,
+    customData: { managedBy: MANAGED_BY, key, lane, kind: 'hex', parentKey },
+  });
+}
+
+function makeLine({ key, lane, parentKey = null, x, y, points, stroke = PAL.line, strokeWidth = 1.6, strokeStyle = 'solid', roughness = 0 }) {
+  const xs = points.map((p) => p[0]);
+  const ys = points.map((p) => p[1]);
+  return makeBaseEl({
+    id: `asc_ln_${shortHash(key, 10)}`,
+    type: 'line',
+    x, y,
+    width: Math.max(1, Math.max(...xs) - Math.min(...xs)),
+    height: Math.max(1, Math.max(...ys) - Math.min(...ys)),
+    strokeColor: stroke,
     strokeWidth,
     strokeStyle,
-    link,
-    boundElements: [{ id: textId, type: 'text' }],
-    customData: { managedBy: MANAGED_BY, key, lane, kind, cardTitle: String(text || '').split('\n')[0].slice(0, 48) },
-  });
-
-  const textEl = makeBaseEl({
-    id: textId,
-    type: 'text',
-    x: x + 12,
-    y: ty,
-    width: Math.max(70, w - 24),
-    height: Math.min(h - 10, tb.height),
-    strokeColor: textColor,
-    backgroundColor: 'transparent',
+    roughness,
     roundness: null,
-    text,
-    fontSize,
-    fontFamily: 2,
-    textAlign: 'left',
-    verticalAlign: 'middle',
-    containerId: rectId,
-    originalText: text,
-    lineHeight: 1.28,
-    customData: { managedBy: MANAGED_BY, key: `${key}:txt`, lane, kind: 'card-text', parentKey: key },
+    points,
+    lastCommittedPoint: null,
+    startArrowhead: null,
+    endArrowhead: null,
+    customData: { managedBy: MANAGED_BY, key, lane, kind: 'line', parentKey },
   });
-
-  return { rect, textEl, rectId, textId };
 }
 
-function makeEllipseDot({ key, lane, parentKey, x, y, size = 12, color }) {
+function makeFreedrawSwoosh({ key, lane, x, y, w = 520, color = PAL.amber.accent }) {
+  const pts = [];
+  const steps = 18;
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    pts.push([Math.round(t * w), Math.round(Math.sin(t * Math.PI * 1.4) * 5 + Math.cos(t * Math.PI * 3.1) * 1.8)]);
+  }
   return makeBaseEl({
-    id: `asc_e_${shortHash(key, 10)}`,
-    type: 'ellipse',
-    x,
-    y,
-    width: size,
-    height: size,
+    id: `asc_fd_${shortHash(key, 10)}`,
+    type: 'freedraw',
+    x, y, width: w, height: 14,
     strokeColor: color,
-    backgroundColor: color,
-    strokeWidth: 1,
-    customData: { managedBy: MANAGED_BY, key, lane, kind: 'status-dot', parentKey },
+    backgroundColor: 'transparent',
+    strokeWidth: 3.2,
+    roughness: 1,
+    roundness: null,
+    points: pts,
+    pressures: pts.map((_, i) => 0.45 + 0.45 * Math.sin((i / steps) * Math.PI)),
+    simulatePressure: false,
+    lastCommittedPoint: null,
+    customData: { managedBy: MANAGED_BY, key, lane, kind: 'freedraw' },
   });
 }
 
-function makeDiamond({ key, lane, parentKey = null, x, y, w = 22, h = 22, stroke = '#fbbf24', bg = '#451a03', label = '' }) {
-  const id = `asc_d_${shortHash(key, 10)}`;
-  const els = [];
-  const d = makeBaseEl({
-    id,
-    type: 'diamond',
-    x,
-    y,
-    width: w,
-    height: h,
-    strokeColor: stroke,
-    backgroundColor: bg,
-    strokeWidth: 1.5,
-    roundness: null,
-    customData: { managedBy: MANAGED_BY, key, lane, kind: 'diamond', parentKey },
-  });
+function makeCurvedArrow({ key, lane, srcEl, dstEl, color = PAL.subtle, strokeWidth = 1.6, startArrowhead = null, endArrowhead = 'triangle', label = '', fromSide = 'right', toSide = 'left', curveBias = 0 }) {
+  const sx = fromSide === 'bottom' ? srcEl.x + srcEl.width / 2 : fromSide === 'left' ? srcEl.x : srcEl.x + srcEl.width;
+  const sy = fromSide === 'bottom' ? srcEl.y + srcEl.height : fromSide === 'top' ? srcEl.y : srcEl.y + srcEl.height / 2;
+  const tx = toSide === 'top' ? dstEl.x + dstEl.width / 2 : toSide === 'right' ? dstEl.x + dstEl.width : dstEl.x;
+  const ty = toSide === 'top' ? dstEl.y : toSide === 'bottom' ? dstEl.y + dstEl.height : dstEl.y + dstEl.height / 2;
+  const dx = tx - sx;
+  const dy = ty - sy;
+  const midX = Math.round(dx * 0.5);
+  const midY = Math.round(dy * 0.5 + curveBias);
+  const arrowId = `asc_a_${shortHash(key, 10)}`;
+
+  const els = [makeBaseEl({
+    id: arrowId,
+    type: 'arrow',
+    x: sx, y: sy,
+    width: Math.max(1, Math.abs(dx)),
+    height: Math.max(1, Math.abs(dy)),
+    strokeColor: color,
+    strokeWidth,
+    roughness: 0,
+    roundness: { type: 2 },
+    points: [[0, 0], [midX, midY], [dx, dy]],
+    lastCommittedPoint: null,
+    startBinding: { elementId: srcEl.id, focus: 0, gap: 4 },
+    endBinding: { elementId: dstEl.id, focus: 0, gap: 4 },
+    startArrowhead,
+    endArrowhead,
+    customData: { managedBy: MANAGED_BY, key, lane, kind: 'arrow', srcKey: srcEl.customData.key, dstKey: dstEl.customData.key, fromSide, toSide, curveBias },
+  })];
+
   if (label) {
-    const tid = `asc_dt_${shortHash(`${key}:txt`, 10)}`;
-    d.boundElements = [{ id: tid, type: 'text' }];
-    const tb = estimateTextBox(label, 12);
-    els.push(d, makeBaseEl({
-      id: tid,
-      type: 'text',
-      x: x + 12,
-      y: y + Math.max(8, Math.round((h - tb.height) / 2)),
-      width: Math.max(60, w - 24),
-      height: Math.min(h - 10, tb.height),
-      strokeColor: '#f8fafc',
-      roundness: null,
+    els.push(makeText({
+      key: `${key}:lbl`, lane, parentKey: key,
+      x: Math.round(sx + midX - Math.max(40, label.length * 4.5)),
+      y: Math.round(sy + midY - 18),
+      w: Math.max(80, label.length * 10),
+      h: 18,
       text: label,
-      fontSize: 12,
-      fontFamily: 2,
-      textAlign: 'center',
-      verticalAlign: 'middle',
-      containerId: id,
-      originalText: label,
-      lineHeight: 1.2,
-      customData: { managedBy: MANAGED_BY, key: `${key}:txt`, lane, kind: 'card-text', parentKey: key },
+      color,
+      fontSize: 11,
+      fontFamily: 1,
+      align: 'center',
+      kind: 'arrow-label',
     }));
-  } else {
-    els.push(d);
   }
   return els;
 }
 
-function makeLabel({ key, lane, parentKey = null, x, y, w = 260, text, color = '#e2e8f0', fontSize = 13 }) {
-  const lineCount = Math.max(1, String(text || '').split('\n').length);
-  return makeBaseEl({
-    id: `asc_lb_${shortHash(key, 10)}`,
-    type: 'text',
-    x,
-    y,
-    width: w,
-    height: Math.round(lineCount * fontSize * 1.4),
-    strokeColor: color,
-    backgroundColor: 'transparent',
-    roundness: null,
-    text,
-    fontSize,
-    fontFamily: 2,
-    textAlign: 'left',
-    verticalAlign: 'top',
-    containerId: null,
-    originalText: text,
-    lineHeight: 1.28,
-    customData: { managedBy: MANAGED_BY, key, lane, kind: 'label', parentKey },
+function makeRichCard({ key, lane, x, y, w = 296, h = 84, title, meta, scheme = PAL.blue, fillStyle = 'solid', roughness = 0, strokeWidth = 1.6, link = null, statusDot = false, hexBadge = false, shadow = true, titleFont = 2, metaFont = 3 }) {
+  const els = [];
+  if (shadow) els.push(makeShadowRect({ key: `${key}:sh`, lane, parentKey: key, x, y, w, h, dx: 4, dy: 4 }));
+
+  const rect = makeBaseEl({
+    id: `asc_r_${shortHash(key, 10)}`,
+    type: 'rectangle',
+    x, y, width: w, height: h,
+    strokeColor: scheme.stroke,
+    backgroundColor: scheme.bg,
+    fillStyle,
+    strokeWidth,
+    roughness,
+    link,
+    customData: { managedBy: MANAGED_BY, key, lane, kind: 'card', cardTitle: String(title || '').slice(0, 48) },
   });
+  els.push(rect);
+
+  // Left crisp color accent bar
+  els.push(makeBaseEl({
+    id: `asc_ab_${shortHash(key, 10)}`,
+    type: 'rectangle',
+    x: x + 1, y: y + 7, width: 6, height: h - 14,
+    strokeColor: 'transparent',
+    backgroundColor: scheme.accent,
+    fillStyle: 'solid',
+    strokeWidth: 0,
+    roughness: 0,
+    roundness: { type: 2 },
+    customData: { managedBy: MANAGED_BY, key: `${key}:bar`, lane, kind: 'accent-bar', parentKey: key },
+  }));
+
+  // Title (Sans UI / Hand-drawn display) + Meta (Monospace)
+  const rightPad = statusDot ? 30 : 14;
+  els.push(makeText({
+    key: `${key}:title`, lane, parentKey: key,
+    x: x + 16, y: y + 12, w: w - 16 - rightPad, h: 38,
+    text: title, color: PAL.ink, fontSize: 13.5, fontFamily: titleFont,
+    kind: 'card-text', lineHeight: 1.25,
+  }));
+  if (meta) {
+    els.push(makeText({
+      key: `${key}:meta`, lane, parentKey: key,
+      x: x + 16, y: y + h - 25, w: w - 28, h: 16,
+      text: meta, color: PAL.muted, fontSize: 10.5, fontFamily: metaFont,
+      kind: 'card-text', lineHeight: 1.15,
+    }));
+  }
+
+  if (statusDot) {
+    els.push(makeBaseEl({
+      id: `asc_e_${shortHash(`${key}:dot`, 10)}`,
+      type: 'ellipse',
+      x: x + w - 20, y: y + 12, width: 10, height: 10,
+      strokeColor: scheme.stroke, backgroundColor: scheme.accent, fillStyle: 'solid',
+      strokeWidth: 1, roughness: 0,
+      customData: { managedBy: MANAGED_BY, key: `${key}:dot`, lane, kind: 'status-dot', parentKey: key },
+    }));
+  }
+
+  if (hexBadge) {
+    els.push(makeHexPolygon({
+      key: `${key}:hex`, lane, parentKey: key,
+      cx: x - 2, cy: y + h / 2, r: 10,
+      stroke: PAL.amber.stroke, bg: PAL.amber.bg,
+    }));
+  }
+
+  return { rect, els };
 }
 
-function makeArrow({ key, lane, srcEl, dstEl, color = '#64748b', fromBottom = false }) {
-  const sx = fromBottom ? srcEl.x + srcEl.width / 2 : srcEl.x + srcEl.width;
-  const sy = fromBottom ? srcEl.y + srcEl.height : srcEl.y + srcEl.height / 2;
-  const tx = fromBottom ? dstEl.x : dstEl.x;
-  const ty = fromBottom ? dstEl.y + dstEl.height / 2 : dstEl.y + dstEl.height / 2;
-  const dx = tx - sx;
-  const dy = ty - sy;
-  return makeBaseEl({
-    id: `asc_a_${shortHash(key, 10)}`,
-    type: 'arrow',
-    x: sx,
-    y: sy,
-    width: Math.max(1, Math.abs(dx)),
-    height: Math.max(1, Math.abs(dy)),
-    strokeColor: color,
-    strokeWidth: 1.3,
-    points: [[0, 0], [dx, dy]],
-    lastCommittedPoint: null,
-    startBinding: { elementId: srcEl.id, focus: 0, gap: 4 },
-    endBinding: { elementId: dstEl.id, focus: 0, gap: 4 },
-    startArrowhead: null,
-    endArrowhead: 'arrow',
-    customData: { managedBy: MANAGED_BY, key, lane, kind: 'arrow', srcKey: srcEl.customData.key, dstKey: dstEl.customData.key, fromBottom },
-  });
+function makeKpiCard({ key, lane, x, y, w = 240, h = 92, label, value, sub, scheme = PAL.blue }) {
+  const els = [
+    makeShadowRect({ key: `${key}:sh`, lane, parentKey: key, x, y, w, h, dx: 5, dy: 5 }),
+    makeBaseEl({
+      id: `asc_kpi_${shortHash(key, 10)}`,
+      type: 'rectangle',
+      x, y, width: w, height: h,
+      strokeColor: scheme.stroke, backgroundColor: PAL.cardBg,
+      fillStyle: 'solid', strokeWidth: 1.6, roughness: 0,
+      customData: { managedBy: MANAGED_BY, key, lane, kind: 'card', cardTitle: label },
+    }),
+    makeBaseEl({
+      id: `asc_kt_${shortHash(key, 10)}`,
+      type: 'rectangle',
+      x: x + 1, y: y + 1, width: w - 2, height: 10,
+      strokeColor: 'transparent', backgroundColor: scheme.accent,
+      fillStyle: 'hachure', strokeWidth: 0, roughness: 0, roundness: null,
+      customData: { managedBy: MANAGED_BY, key: `${key}:top`, lane, kind: 'accent-bar', parentKey: key },
+    }),
+    makeText({
+      key: `${key}:lbl`, lane, parentKey: key,
+      x: x + 14, y: y + 14, w: w - 28, h: 15,
+      text: label, color: PAL.subtle, fontSize: 10.5, fontFamily: 2, kind: 'card-text',
+    }),
+    makeText({
+      key: `${key}:val`, lane, parentKey: key,
+      x: x + 14, y: y + 30, w: w - 28, h: 30,
+      text: String(value), color: scheme.stroke, fontSize: 24, fontFamily: 3, kind: 'card-text',
+    }),
+    makeText({
+      key: `${key}:sub`, lane, parentKey: key,
+      x: x + 14, y: y + 63, w: w - 28, h: 16,
+      text: sub, color: PAL.muted, fontSize: 10.5, fontFamily: 3, kind: 'card-text',
+    }),
+  ];
+  return els;
 }
 
-function formatNodeCardText(n) {
-  const stateTag = n.execSpace === 'running' ? 'RUN' : (n.archived ? 'ARCH' : n.tier || 'S1');
-  const title = String(n.title || n.shortId || 'untitled').replace(/\s+/g, ' ').trim();
-  const shortTitle = title.length > 22 ? `${title.slice(0, 21)}…` : title;
-  return `[${stateTag}] ${shortTitle}\n${n.projectName || 'Global'} · ${n.stepCount || 0}步 · ${n.costTier || 'L'}`;
+function makeShapeNode({ key, lane, type = 'ellipse', x, y, w, h, label, scheme = PAL.blue, fillStyle = 'solid', roughness = 1, fontFamily = 1, fontSize = 12, strokeWidth = 1.8 }) {
+  const id = `asc_sn_${shortHash(key, 10)}`;
+  const els = [
+    makeBaseEl({
+      id, type, x, y, width: w, height: h,
+      strokeColor: scheme.stroke, backgroundColor: scheme.bg,
+      fillStyle, strokeWidth, roughness,
+      roundness: type === 'diamond' ? null : { type: 2 },
+      customData: { managedBy: MANAGED_BY, key, lane, kind: type === 'diamond' ? 'diamond' : 'ellipse' },
+    }),
+  ];
+  if (label) {
+    const lines = Math.max(1, String(label).split('\n').length);
+    const th = Math.round(lines * fontSize * 1.28);
+    els.push(makeText({
+      key: `${key}:txt`, lane, parentKey: key,
+      x: x + 8, y: y + Math.round((h - th) / 2), w: w - 16, h: th,
+      text: label, color: scheme.stroke, fontSize, fontFamily, align: 'center', vAlign: 'middle',
+      kind: 'card-text', lineHeight: 1.2,
+    }));
+  }
+  return { node: els[0], els };
 }
 
-function statusColors(execSpace) {
-  if (execSpace === 'running') return { stroke: '#34d399', bg: '#0b2b24', dot: '#34d399' };
-  if (execSpace === 'attention') return { stroke: '#fbbf24', bg: '#2e220b', dot: '#fbbf24' };
-  if (execSpace === 'hot') return { stroke: '#38bdf8', bg: '#0d2236', dot: '#38bdf8' };
-  if (execSpace === 'archived') return { stroke: '#64748b', bg: '#161b22', dot: '#64748b' };
-  return { stroke: '#818cf8', bg: '#171933', dot: '#a78bfa' };
+function execScheme(execSpace) {
+  if (execSpace === 'running') return PAL.green;
+  if (execSpace === 'attention') return PAL.amber;
+  if (execSpace === 'hot') return PAL.blue;
+  if (execSpace === 'archived') return PAL.slate;
+  return PAL.violet;
+}
+
+function shortTitle(text, max = 20) {
+  const clean = String(text || '').replace(/\s+/g, ' ').trim();
+  return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
 }
 
 function pickScopedNodes(graph, scope, conversationId, projectId) {
@@ -738,12 +895,11 @@ function pickScopedNodes(graph, scope, conversationId, projectId) {
         if (e.source === focus.id) ids.add(e.target);
         if (e.target === focus.id) ids.add(e.source);
       }
-      const picked = all.filter((n) => ids.has(n.id)).slice(0, 15);
-      return { nodes: picked, label: focus.shortId || focus.id.slice(0, 8), seed: focus.id, focusNode: focus };
+      return { nodes: all.filter((n) => ids.has(n.id)).slice(0, 12), label: focus.shortId || focus.id.slice(0, 8), seed: focus.id, focusNode: focus };
     }
   }
   if (scope === 'project' && projectId) {
-    const projNodes = all.filter((n) => n.zoneId === projectId || n.projectId === projectId).slice(0, 18);
+    const projNodes = all.filter((n) => n.zoneId === projectId || n.projectId === projectId).slice(0, 12);
     const zone = (graph?.zones || []).find((z) => z.id === projectId);
     if (projNodes.length) {
       return { nodes: projNodes, label: zone?.name || projectId, seed: projectId, focusNode: null };
@@ -752,7 +908,7 @@ function pickScopedNodes(graph, scope, conversationId, projectId) {
   const ranked = [...all].sort((a, b) => {
     const score = (x) => (x.execSpace === 'running' ? 100 : 0) + (x.execSpace === 'attention' ? 60 : 0) + (x.execSpace === 'hot' ? 30 : 0) + (x.pinned ? 20 : 0);
     return (score(b) - score(a)) || String(b.updateTime || '').localeCompare(String(a.updateTime || ''));
-  }).slice(0, 18);
+  }).slice(0, 12);
   return { nodes: ranked, label: 'global', seed: 'global', focusNode: null };
 }
 
@@ -802,7 +958,7 @@ function findNearestContext(el, contextCards) {
   const cx = (Number(el.x) || 0) + (Number(el.width) || 0) / 2;
   const cy = (Number(el.y) || 0) + (Number(el.height) || 0) / 2;
   let best = null;
-  let bestDist = 360;
+  let bestDist = 380;
   for (const c of contextCards) {
     const tx = (Number(c.x) || 0) + (Number(c.width) || 0) / 2;
     const ty = (Number(c.y) || 0) + (Number(c.height) || 0) / 2;
@@ -864,10 +1020,10 @@ export function extractUserCommandsFromMarkdown(markdown) {
 }
 
 // ---------------------------------------------------------------------------
-// Non-Destructive Incremental Merge
+// Non-Destructive Incremental Merge (all v5.2 element kinds supported)
 // ---------------------------------------------------------------------------
 
-function rectsOverlap(a, b, pad = 8) {
+function rectsOverlap(a, b, pad = 6) {
   return !(
     a.x + a.width + pad <= b.x
     || b.x + b.width + pad <= a.x
@@ -898,15 +1054,15 @@ function mergeElementsNonDestructively(existingElements, generatedElements) {
 
   const mergedByKey = new Map();
   const shiftByKey = new Map();
-  const primaryKinds = new Set(['frame', 'card', 'inbox-zone', 'progress-track', 'progress-fill', 'diamond']);
+  const primaryKinds = new Set(['frame', 'card', 'inbox-zone', 'diamond', 'ellipse', 'bar-track']);
 
-  // Pass 1: primary containers/cards/frames
+  // Pass 1: primary shapes / cards / frames
   for (const gen of generatedElements) {
     const kind = gen.customData?.kind;
     if (!primaryKinds.has(kind)) continue;
     const key = gen.customData.key;
     const prev = prevManagedByKey.get(key);
-    if (prev && kind !== 'progress-fill') {
+    if (prev) {
       const next = {
         ...gen,
         x: Number.isFinite(prev.x) ? prev.x : gen.x,
@@ -919,16 +1075,13 @@ function mergeElementsNonDestructively(existingElements, generatedElements) {
       if (next.x !== gen.x || next.y !== gen.y) preservedManagedPosCount += 1;
       shiftByKey.set(key, { dx: next.x - gen.x, dy: next.y - gen.y, rect: next });
       mergedByKey.set(key, next);
-      if (kind === 'card') occupiedRects.push(next);
+      if (kind === 'card' && gen.customData.lane === 'flow') occupiedRects.push(next);
     } else {
       const candidate = { ...gen };
-      if (kind === 'progress-fill' && gen.customData?.parentKey) {
-        const ps = shiftByKey.get(gen.customData.parentKey);
-        if (ps) { candidate.x += ps.dx; candidate.y += ps.dy; }
-      } else if (kind === 'card') {
+      if (kind === 'card' && gen.customData.lane === 'flow') {
         let tries = 0;
-        while (tries < 16 && occupiedRects.some((r) => rectsOverlap(candidate, r, 6))) {
-          candidate.y += candidate.height + 14;
+        while (tries < 14 && occupiedRects.some((r) => rectsOverlap(candidate, r, 6))) {
+          candidate.y += candidate.height + 16;
           tries += 1;
         }
         occupiedRects.push(candidate);
@@ -939,71 +1092,86 @@ function mergeElementsNonDestructively(existingElements, generatedElements) {
     }
   }
 
-  // Pass 2: dependent elements (texts, labels, status dots)
+  // Pass 2: arrows follow final primary element coordinates
+  for (const gen of generatedElements) {
+    if (gen.type !== 'arrow') continue;
+    const srcRect = shiftByKey.get(gen.customData.srcKey)?.rect;
+    const dstRect = shiftByKey.get(gen.customData.dstKey)?.rect;
+    if (!srcRect || !dstRect) continue;
+    const fsSide = gen.customData.fromSide || 'right';
+    const tsSide = gen.customData.toSide || 'left';
+    const sx = fsSide === 'bottom' ? srcRect.x + srcRect.width / 2 : fsSide === 'left' ? srcRect.x : srcRect.x + srcRect.width;
+    const sy = fsSide === 'bottom' ? srcRect.y + srcRect.height : fsSide === 'top' ? srcRect.y : srcRect.y + srcRect.height / 2;
+    const tx = tsSide === 'top' ? dstRect.x + dstRect.width / 2 : tsSide === 'right' ? dstRect.x + dstRect.width : dstRect.x;
+    const ty = tsSide === 'top' ? dstRect.y : tsSide === 'bottom' ? dstRect.y + dstRect.height : dstRect.y + dstRect.height / 2;
+    const dx = tx - sx;
+    const dy = ty - sy;
+    const bias = Number(gen.customData.curveBias) || 0;
+    const midX = Math.round(dx * 0.5);
+    const midY = Math.round(dy * 0.5 + bias);
+    const prev = prevManagedByKey.get(gen.customData.key);
+    mergedByKey.set(gen.customData.key, {
+      ...gen,
+      x: sx, y: sy,
+      width: Math.max(1, Math.abs(dx)),
+      height: Math.max(1, Math.abs(dy)),
+      points: [[0, 0], [midX, midY], [dx, dy]],
+      version: prev ? (Number(prev.version) || 1) + 1 : 1,
+      updated: Date.now(),
+    });
+    shiftByKey.set(gen.customData.key, { dx: sx - gen.x, dy: sy - gen.y, rect: { x: sx, y: sy } });
+  }
+
+  // Pass 3: dependent elements (shadows, accent-bars, dots, hex, bar-fill, lines, freedraw, labels, texts)
   for (const gen of generatedElements) {
     const kind = gen.customData?.kind;
     if (primaryKinds.has(kind) || kind === 'arrow') continue;
     const key = gen.customData.key;
     const parentShift = gen.customData?.parentKey ? shiftByKey.get(gen.customData.parentKey) : null;
     const prev = prevManagedByKey.get(key);
-    const next = {
+    mergedByKey.set(key, {
       ...gen,
       x: gen.x + (parentShift?.dx || 0),
       y: gen.y + (parentShift?.dy || 0),
       version: prev ? (Number(prev.version) || 1) + 1 : 1,
       updated: Date.now(),
-    };
-    mergedByKey.set(key, next);
-  }
-
-  // Pass 3: arrows follow final positions
-  for (const gen of generatedElements) {
-    if (gen.type !== 'arrow') continue;
-    const srcRect = shiftByKey.get(gen.customData.srcKey)?.rect;
-    const dstRect = shiftByKey.get(gen.customData.dstKey)?.rect;
-    if (!srcRect || !dstRect) continue;
-    const fromBottom = Boolean(gen.customData.fromBottom);
-    const sx = fromBottom ? srcRect.x + srcRect.width / 2 : srcRect.x + srcRect.width;
-    const sy = fromBottom ? srcRect.y + srcRect.height : srcRect.y + srcRect.height / 2;
-    const dx = dstRect.x - sx;
-    const dy = (dstRect.y + dstRect.height / 2) - sy;
-    const prev = prevManagedByKey.get(gen.customData.key);
-    mergedByKey.set(gen.customData.key, {
-      ...gen,
-      x: sx,
-      y: sy,
-      width: Math.max(1, Math.abs(dx)),
-      height: Math.max(1, Math.abs(dy)),
-      points: [[0, 0], [dx, dy]],
-      version: prev ? (Number(prev.version) || 1) + 1 : 1,
-      updated: Date.now(),
     });
   }
 
-  const frames = [];
-  const zones = [];
-  const arrows = [];
-  const cards = [];
-  const badges = [];
-  const texts = [];
+  // Clean painter's z-order
+  const buckets = { frame: [], shadow: [], zone: [], arrow: [], line: [], card: [], accent: [], badge: [], text: [] };
   for (const el of mergedByKey.values()) {
-    const kind = el.customData?.kind;
-    if (kind === 'frame') frames.push(el);
-    else if (kind === 'inbox-zone' || kind === 'progress-track' || kind === 'progress-fill') zones.push(el);
-    else if (kind === 'arrow') arrows.push(el);
-    else if (kind === 'card' || kind === 'diamond') cards.push(el);
-    else if (kind === 'status-dot') badges.push(el);
-    else texts.push(el);
+    const k = el.customData?.kind;
+    if (k === 'frame') buckets.frame.push(el);
+    else if (k === 'shadow') buckets.shadow.push(el);
+    else if (k === 'inbox-zone' || k === 'bar-track') buckets.zone.push(el);
+    else if (k === 'arrow') buckets.arrow.push(el);
+    else if (k === 'line' || k === 'freedraw') buckets.line.push(el);
+    else if (k === 'card' || k === 'diamond' || k === 'ellipse') buckets.card.push(el);
+    else if (k === 'accent-bar' || k === 'bar-fill') buckets.accent.push(el);
+    else if (k === 'status-dot' || k === 'hex') buckets.badge.push(el);
+    else buckets.text.push(el);
   }
 
-  const elements = [...frames, ...zones, ...arrows, ...cards, ...badges, ...texts, ...userElements];
+  const elements = [
+    ...buckets.frame,
+    ...buckets.shadow,
+    ...buckets.zone,
+    ...buckets.arrow,
+    ...buckets.line,
+    ...buckets.card,
+    ...buckets.accent,
+    ...buckets.badge,
+    ...buckets.text,
+    ...userElements,
+  ];
   return {
     elements,
     stats: {
       preservedUserCount: userElements.length,
       preservedManagedPosCount,
       addedCount,
-      frameCount: frames.length,
+      frameCount: buckets.frame.length,
       totalElements: elements.length,
     },
   };
@@ -1041,15 +1209,15 @@ function serializeExcalidrawMarkdown(doc, title) {
   ].join('\n');
 }
 
-function receiptStatusLabel(status) {
-  if (status === 'synced_composer') return '[已填入对话框]';
-  if (status === 'dispatched') return '[已派发执行]';
-  if (status === 'dismissed') return '[已忽略]';
-  return '[待同步]';
+function receiptStatusInfo(status) {
+  if (status === 'synced_composer') return { label: '[已填入对话框]', scheme: PAL.blue };
+  if (status === 'dispatched') return { label: '[已派发执行]', scheme: PAL.green };
+  if (status === 'dismissed') return { label: '[已忽略]', scheme: PAL.slate };
+  return { label: '[待同步]', scheme: PAL.amber };
 }
 
 // ---------------------------------------------------------------------------
-// Main 5-Frame Compiler
+// Main v5.2 Studio War Room Compiler (Hero + 5 Rich Native Frames)
 // ---------------------------------------------------------------------------
 
 export function compileExcalidrawDocument({
@@ -1069,248 +1237,489 @@ export function compileExcalidrawDocument({
   }
 
   const scoped = pickScopedNodes(graph, scope, conversationId, projectId);
-  const progress = readProgressSnapshot(scoped.focusNode?.id || conversationId);
+  const runningIds = (graph?.nodes || []).filter((n) => n.execSpace === 'running').map((n) => n.id);
+  const progress = readProgressSnapshot(scoped.focusNode?.id || conversationId, workspaceDir, runningIds);
   const ws = readWorkspaceSnapshot(workspaceDir);
   const monitor = readSessionFileMonitors(scoped.focusNode?.id || conversationId || progress.convId);
+  const ec = graph?.quotaOverview?.execCounts || {};
   const generated = [];
-  const cardByNodeId = new Map();
 
-  // ---------------- Frame 1: 会话与蜂群拓扑 ----------------
-  const f1X = 0; const f1Y = 0;
-  const colW = 286; const rowH = 92;
-  const flowCols = Math.min(3, Math.max(1, Math.ceil(scoped.nodes.length / 4)));
-  const flowRows = Math.max(2, Math.ceil(scoped.nodes.length / flowCols));
-  const f1W = Math.max(620, flowCols * colW + 44);
-  const f1H = Math.max(360, flowRows * rowH + 80);
-  generated.push(makeFrame({
-    key: 'frame_01_flow', lane: 'flow', x: f1X, y: f1Y, w: f1W, h: f1H,
-    name: `01 · 会话与蜂群拓扑 (${scoped.label} · ${scoped.nodes.length} 节点)`,
+  // Overall horizontal geometry (clean Studio grid, zero clipped titles)
+  const F1_W = 1020;
+  const F2_W = 480;
+  const F3_W = 680;
+  const GAP = 44;
+  const TOTAL_W = F1_W + GAP + F2_W + GAP + F3_W;
+
+  // ---------------- Top Open Hero Banner & 5 3D KPI Cards ----------------
+  const nowStr = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+  generated.push(makeText({
+    key: 'hero_title', lane: 'hero', x: 10, y: -236, w: 980, h: 46,
+    text: 'ANTIGRAVITY SWARM  ·  LIVE DEV WAR ROOM',
+    color: PAL.ink, fontSize: 32, fontFamily: 1, kind: 'label',
+  }));
+  generated.push(makeFreedrawSwoosh({
+    key: 'hero_swoosh', lane: 'hero', x: 12, y: -188, w: 690, color: PAL.amber.accent,
+  }));
+  generated.push(makeText({
+    key: 'hero_sub', lane: 'hero', x: 14, y: -170, w: 1200, h: 20,
+    text: `scope: ${scoped.label}   |   workspace: ${ws.valid ? ws.rootName : 'global'}   |   heartbeat: ${nowStr}   |   engine: excalidraw-v2 studio`,
+    color: PAL.subtle, fontSize: 12, fontFamily: 3, kind: 'label',
   }));
 
-  scoped.nodes.forEach((n, idx) => {
-    const col = idx % flowCols;
-    const row = Math.floor(idx / flowCols);
-    const colStyle = statusColors(n.execSpace);
-    const cx = f1X + 24 + col * colW;
-    const cy = f1Y + 54 + row * rowH;
-    const card = makeCard({
-      key: `node:${n.id}`, lane: 'flow', x: cx, y: cy, w: 250, h: 72,
-      text: formatNodeCardText(n), stroke: colStyle.stroke, bg: colStyle.bg,
-      link: n.deepLink || `conversation://${n.id}`,
-    });
-    generated.push(card.rect, card.textEl);
-    generated.push(makeEllipseDot({
-      key: `dot:${n.id}`, lane: 'flow', parentKey: `node:${n.id}`,
-      x: cx + 230, y: cy + 10, size: 10, color: colStyle.dot,
+  const kpiGap = 24;
+  const kpiW = Math.floor((TOTAL_W - kpiGap * 4) / 5);
+  const kpis = [
+    { key: 'kpi_nodes', label: 'ACTIVE SESSIONS', value: `${ec.running || 0} / ${graph?.stats?.nodeCount || scoped.nodes.length}`, sub: `活跃 ${ec.hot || 0} · 关注 ${ec.attention || 0}`, scheme: PAL.green },
+    { key: 'kpi_progress', label: 'TASK COMPLETION', value: `${progress.pct}%`, sub: progress.total ? `${progress.done}完 / ${progress.doing}行 / ${progress.todo}待 · ${progress.shortId}` : '实时管线就绪', scheme: PAL.blue },
+    { key: 'kpi_arch', label: 'CODE & GIT', value: `${ws.coreModules.length + ws.metaModules.length} mods`, sub: ws.valid ? `Git 变更 ${ws.gitStatus.length} · 提交 ${ws.gitCommits.length}` : '领域分布视图', scheme: PAL.violet },
+    { key: 'kpi_wal', label: 'SESSION STORAGE', value: `${monitor.totalSizeMB} MB`, sub: `监控 ${monitor.sessions.length} 个 .db / .wal`, scheme: PAL.cyan },
+    { key: 'kpi_cmd', label: 'BIDIR INBOX', value: `${commandQueue.length}`, sub: `待同步 ${commandQueue.filter((q) => q.status === 'pending').length} · 900ms`, scheme: PAL.amber },
+  ];
+  kpis.forEach((k, i) => {
+    generated.push(...makeKpiCard({
+      key: k.key, lane: 'hero', x: i * (kpiW + kpiGap), y: -132, w: kpiW, h: 92,
+      label: k.label, value: k.value, sub: k.sub, scheme: k.scheme,
     }));
-    if (n.nativeSwarm || n.childCount > 0) {
-      generated.push(...makeDiamond({
-        key: `hub:${n.id}`, lane: 'flow', parentKey: `node:${n.id}`,
-        x: cx - 10, y: cy + 25, w: 20, h: 20, stroke: '#fbbf24', bg: '#451a03',
+  });
+
+  // ---------------- Frame 1: 会话与蜂群拓扑 · Constellation ----------------
+  const F1_X = 0; const F1_Y = 0; const F1_H = 588;
+  generated.push(makeFrame({
+    key: 'frame_01_flow', lane: 'flow', x: F1_X, y: F1_Y, w: F1_W, h: F1_H,
+    name: `01 · 会话与蜂群拓扑 · Constellation (${scoped.label} · ${scoped.nodes.length})`,
+  }));
+
+  // Dual-ring Swarm Core ellipse hub
+  const coreOuter = makeShapeNode({
+    key: 'swarm_core_outer', lane: 'flow', type: 'ellipse',
+    x: F1_X + F1_W / 2 - 122, y: F1_Y + 26, w: 244, h: 72,
+    label: 'Swarm Core\nOrchestrator Hub', scheme: PAL.violet,
+    fillStyle: 'cross-hatch', roughness: 1, fontFamily: 1, fontSize: 12.5, strokeWidth: 2,
+  });
+  generated.push(...coreOuter.els);
+  generated.push(makeText({
+    key: 'swarm_core_hint', lane: 'flow', x: F1_X + F1_W - 250, y: F1_Y + 46, w: 220, h: 30,
+    text: '六边形徽章 = 含子代理/蜂群\n虚线斜纹 = 实时运行中', color: PAL.subtle, fontSize: 11, fontFamily: 1, align: 'right',
+  }));
+
+  const cardW = 296; const cardH = 84; const colGap = 32; const rowGap = 24;
+  const cardByNodeId = new Map();
+  scoped.nodes.forEach((n, idx) => {
+    const col = idx % 3;
+    const row = Math.floor(idx / 3);
+    const cx = F1_X + 34 + col * (cardW + colGap);
+    const cy = F1_Y + 132 + row * (cardH + rowGap);
+    const isRun = n.execSpace === 'running';
+    const scheme = execScheme(n.execSpace);
+    const tag = isRun ? '● RUN' : (n.archived ? 'ARCH' : n.tier || 'S1');
+    const c = makeRichCard({
+      key: `node:${n.id}`, lane: 'flow', x: cx, y: cy, w: cardW, h: cardH,
+      title: `${shortTitle(n.title, 21)}`,
+      meta: `${tag} · ${shortTitle(n.projectName, 10)} · ${n.stepCount || 0}步 · ${n.costTier || 'L'}`,
+      scheme, fillStyle: isRun ? 'hachure' : 'solid',
+      roughness: isRun ? 1 : 0, strokeWidth: isRun ? 2.4 : 1.5,
+      link: n.deepLink || `conversation://${n.id}`,
+      statusDot: true, hexBadge: Boolean(n.nativeSwarm || n.childCount > 0),
+    });
+    generated.push(...c.els);
+    cardByNodeId.set(n.id, c.rect);
+
+    if (row === 0 && (isRun || idx < 3)) {
+      generated.push(...makeCurvedArrow({
+        key: `core_edge:${n.id}`, lane: 'flow',
+        srcEl: coreOuter.node, dstEl: c.rect,
+        color: isRun ? PAL.green.stroke : PAL.violet.stroke,
+        strokeWidth: isRun ? 2 : 1.3,
+        startArrowhead: 'dot', endArrowhead: 'triangle',
+        label: isRun ? 'live' : (idx === 1 ? 'sync' : ''),
+        fromSide: 'bottom', toSide: 'top',
+        curveBias: idx === 0 ? -10 : idx === 2 ? -10 : 0,
       }));
     }
-    cardByNodeId.set(n.id, card.rect);
   });
 
   const scopedSet = new Set(scoped.nodes.map((n) => n.id));
-  const flowEdges = (graph?.edges || []).filter((e) => scopedSet.has(e.source) && scopedSet.has(e.target)).slice(0, 28);
+  const flowEdges = (graph?.edges || []).filter((e) => scopedSet.has(e.source) && scopedSet.has(e.target)).slice(0, 12);
   for (const e of flowEdges) {
     const srcEl = cardByNodeId.get(e.source);
     const dstEl = cardByNodeId.get(e.target);
     if (srcEl && dstEl) {
-      generated.push(makeArrow({
+      generated.push(...makeCurvedArrow({
         key: `edge:${e.id}`, lane: 'flow', srcEl, dstEl,
-        color: e.origin === 'manual' ? '#38bdf8' : '#64748b',
+        color: e.origin === 'manual' ? PAL.blue.stroke : PAL.subtle,
+        strokeWidth: e.origin === 'manual' ? 2 : 1.3,
+        startArrowhead: null, endArrowhead: 'arrow',
       }));
     }
   }
 
-  // ---------------- Frame 2: 开发进程与里程碑 ----------------
-  const f2X = f1X + f1W + 48; const f2Y = 0; const f2W = 390;
-  const ec = graph?.quotaOverview?.execCounts || {};
-  const progCards = [
-    ...progress.items.slice(0, 6).map((it, i) => ({
-      key: `task:${i}:${shortHash(it.text, 6)}`,
-      text: `${it.status === 'done' ? '[x]' : it.status === 'doing' ? '[/]' : '[ ]'} ${it.text}`,
-      stroke: it.status === 'done' ? '#34d399' : it.status === 'doing' ? '#fbbf24' : '#64748b',
-      bg: it.status === 'done' ? '#0b241d' : it.status === 'doing' ? '#2c220a' : '#161b22',
-      link: progress.artifacts[0]?.url || null,
-    })),
-    ...progress.artifacts.map((a) => ({
-      key: `art:${a.name}`,
-      text: `产物: ${a.name}`,
-      stroke: '#2dd4bf', bg: '#0b2323', link: a.url,
-    })),
-    ...(ws.valid ? [{
-      key: 'git_status_summary',
-      text: `Git 变更: ${ws.gitStatus.length} 项${ws.gitStatus.length ? ` (${ws.gitStatus.slice(0, 2).join(', ')})` : ' (工作区干净)'}`,
-      stroke: ws.gitStatus.length ? '#fbbf24' : '#34d399', bg: '#151c24', link: toFileUrl(workspaceDir),
-    }] : []),
-    ...ws.gitCommits.slice(0, 4).map((c, i) => ({
-      key: `git:${i}:${shortHash(c, 6)}`,
-      text: `Git: ${c}`, stroke: '#38bdf8', bg: '#0d2030', link: null,
-    })),
-  ].slice(0, 12);
-  const f2H = Math.max(f1H, 130 + progCards.length * 52);
+  // ---------------- Frame 2: 开发管线与里程碑 · Pipeline & Git ----------------
+  const F2_X = F1_X + F1_W + GAP; const F2_Y = 0; const F2_H = F1_H;
   generated.push(makeFrame({
-    key: 'frame_02_progress', lane: 'progress', x: f2X, y: f2Y, w: f2W, h: f2H,
-    name: `02 · 开发进程与里程碑 (${progress.total ? `${progress.pct}%` : '实时统计'})`,
+    key: 'frame_02_progress', lane: 'progress', x: F2_X, y: F2_Y, w: F2_W, h: F2_H,
+    name: `02 · 开发管线与里程碑 · Pipeline (${progress.pct}%)`,
   }));
 
-  // Native Excalidraw progress bar
-  const barX = f2X + 20; const barY = f2Y + 46; const barW = f2W - 40; const barH = 20;
-  generated.push(makeLabel({
-    key: 'prog_label', lane: 'progress', parentKey: 'prog_track',
-    x: barX, y: barY - 22, w: barW,
-    text: progress.total
-      ? `进度 ${progress.pct}% (${progress.done}完/${progress.doing}行/${progress.todo}待) · 运行${ec.running || 0}/热${ec.hot || 0}`
-      : `运行 ${ec.running || 0} · 关注 ${ec.attention || 0} · 热 ${ec.hot || 0} · 空闲 ${ec.idle || 0}`,
-    color: '#6ee7b7', fontSize: 12,
-  }));
-  generated.push(makeBaseEl({
-    id: `asc_pt_${shortHash('prog_track', 10)}`,
-    type: 'rectangle', x: barX, y: barY, width: barW, height: barH,
-    strokeColor: '#34d399', backgroundColor: '#0c1f1a', strokeWidth: 1.2,
-    customData: { managedBy: MANAGED_BY, key: 'prog_track', lane: 'progress', kind: 'progress-track' },
-  }));
-  const fillPct = progress.total ? Math.max(0.06, progress.pct / 100) : Math.min(1, Math.max(0.08, ((ec.running || 0) + (ec.hot || 0)) / Math.max(1, scoped.nodes.length)));
-  generated.push(makeBaseEl({
-    id: `asc_pf_${shortHash('prog_fill', 10)}`,
-    type: 'rectangle', x: barX + 2, y: barY + 2, width: Math.max(8, Math.round((barW - 4) * fillPct)), height: barH - 4,
-    strokeColor: '#34d399', backgroundColor: '#10b981', strokeWidth: 0,
-    customData: { managedBy: MANAGED_BY, key: 'prog_fill', lane: 'progress', kind: 'progress-fill', parentKey: 'prog_track' },
-  }));
-
-  progCards.forEach((pc, i) => {
-    const c = makeCard({
-      key: pc.key, lane: 'progress', x: f2X + 20, y: f2Y + 82 + i * 50, w: f2W - 40, h: 42,
-      text: pc.text.length > 42 ? `${pc.text.slice(0, 41)}…` : pc.text,
-      stroke: pc.stroke, bg: pc.bg, fontSize: 12, link: pc.link,
+  // Mini native pipeline diagram (ellipse -> rect -> diamond -> rect -> ellipse)
+  const pStages = [
+    { key: 'stg_1', type: 'ellipse', label: '构思', w: 66, h: 42, scheme: PAL.cyan, fill: 'solid' },
+    { key: 'stg_2', type: 'rectangle', label: '规划', w: 66, h: 40, scheme: PAL.blue, fill: 'solid' },
+    { key: 'stg_3', type: 'diamond', label: '门禁', w: 72, h: 50, scheme: PAL.amber, fill: 'cross-hatch' },
+    { key: 'stg_4', type: 'rectangle', label: '部署', w: 66, h: 40, scheme: PAL.violet, fill: 'solid' },
+    { key: 'stg_5', type: 'ellipse', label: '运行', w: 66, h: 42, scheme: PAL.green, fill: 'hachure' },
+  ];
+  let sx = F2_X + 20;
+  let prevStage = null;
+  for (const st of pStages) {
+    const sy = F2_Y + 42 + Math.round((52 - st.h) / 2);
+    const sn = makeShapeNode({
+      key: st.key, lane: 'progress', type: st.type, x: sx, y: sy, w: st.w, h: st.h,
+      label: st.label, scheme: st.scheme, fillStyle: st.fill, roughness: 1, fontFamily: 1, fontSize: 11.5, strokeWidth: 1.6,
     });
-    generated.push(c.rect, c.textEl);
-  });
+    generated.push(...sn.els);
+    if (prevStage) {
+      generated.push(...makeCurvedArrow({
+        key: `stg_arr:${st.key}`, lane: 'progress', srcEl: prevStage, dstEl: sn.node,
+        color: PAL.muted, strokeWidth: 1.4, endArrowhead: 'arrow',
+      }));
+    }
+    prevStage = sn.node;
+    sx += st.w + 25;
+  }
 
-  // ---------------- Frame 3: 代码架构与文件树 ----------------
-  const f3X = f2X + f2W + 48; const f3Y = 0; const f3W = 430;
-  const archItems = ws.valid && ws.modules.length > 0
-    ? ws.modules
-    : (graph?.domains || []).slice(0, 8).map((d) => ({
-      name: d.label || d.key,
-      fileCount: (graph?.nodes || []).filter((n) => n.domain === d.key).length,
-      detail: '领域节点',
-      url: null,
-      kind: 'domain',
-    })).filter((x) => x.fileCount > 0);
-  const f3H = Math.max(f1H, f2H, 110 + archItems.length * 60);
-  generated.push(makeFrame({
-    key: 'frame_03_arch', lane: 'arch', x: f3X, y: f3Y, w: f3W, h: f3H,
-    name: ws.valid ? `03 · 代码架构与文件树 (${ws.rootName})` : '03 · 领域架构分布',
+  // 10-segment native progress bar
+  const segX = F2_X + 24; const segY = F2_Y + 124; const segW = 30; const segGap = 6;
+  const filledSegs = Math.round((progress.total ? progress.pct : Math.min(100, (ec.running || 0) * 15 + 30)) / 10);
+  generated.push(makeText({
+    key: 'seg_lbl', lane: 'progress', x: segX, y: segY - 20, w: 360, h: 16,
+    text: progress.total ? `任务清单 (${progress.shortId}) · ${progress.done}完 / ${progress.doing}行 / ${progress.todo}待` : `活跃管线估算 · 运行 ${ec.running || 0} / 热 ${ec.hot || 0}`,
+    color: PAL.muted, fontSize: 11, fontFamily: 3,
+  }));
+  for (let i = 0; i < 10; i++) {
+    const isOn = i < filledSegs;
+    generated.push(makeBaseEl({
+      id: `asc_seg_${shortHash(`seg:${i}`, 8)}`,
+      type: 'rectangle',
+      x: segX + i * (segW + segGap), y: segY, width: segW, height: 18,
+      strokeColor: isOn ? PAL.green.stroke : PAL.line,
+      backgroundColor: isOn ? PAL.green.accent : '#e2e8f0',
+      fillStyle: isOn ? 'hachure' : 'solid',
+      strokeWidth: 1.2, roughness: 0, roundness: { type: 2 },
+      customData: { managedBy: MANAGED_BY, key: `seg:${i}`, lane: 'progress', kind: 'bar-fill' },
+    }));
+  }
+  generated.push(makeText({
+    key: 'seg_pct', lane: 'progress', x: segX + 366, y: segY - 4, w: 72, h: 26,
+    text: `${progress.total ? progress.pct : filledSegs * 10}%`,
+    color: PAL.green.stroke, fontSize: 20, fontFamily: 3, align: 'right',
   }));
 
-  const rootLabel = ws.valid ? ws.rootName.slice(0, 14) : 'Swarm\nRoot';
-  const [rootDiamond, rootText] = makeDiamond({
-    key: 'arch_root', lane: 'arch', x: f3X + 18, y: f3Y + 130, w: 108, h: 72,
-    stroke: '#a78bfa', bg: '#2e1065', label: rootLabel,
-  });
-  generated.push(rootDiamond);
-  if (rootText) generated.push(rootText);
-
-  archItems.forEach((it, i) => {
-    const modKey = `arch:${safeSlug(it.name, 20)}:${i}`;
-    const mc = makeCard({
-      key: modKey, lane: 'arch', x: f3X + 160, y: f3Y + 48 + i * 58, w: 250, h: 48,
-      text: `${it.name} (${it.fileCount})\n${String(it.detail || '').slice(0, 34)}`,
-      stroke: it.kind === 'dir' ? '#a78bfa' : '#818cf8', bg: '#1c1534', fontSize: 12, link: it.url || null,
-    });
-    generated.push(mc.rect, mc.textEl);
-    generated.push(makeArrow({
-      key: `arch_edge:${modKey}`, lane: 'arch', srcEl: rootDiamond, dstEl: mc.rect, color: '#8b5cf6',
+  // Sticky-note artifact cards (hand-drawn hachure + dog-ear fold line)
+  const artY = F2_Y + 162;
+  const artList = progress.artifacts.slice(0, 3);
+  const artW = 136;
+  artList.forEach((a, i) => {
+    const ax = F2_X + 24 + i * (artW + 12);
+    const scheme = i === 0 ? PAL.amber : i === 1 ? PAL.cyan : PAL.green;
+    generated.push(makeShadowRect({ key: `art_sh:${a.name}`, lane: 'progress', parentKey: `art:${a.name}`, x: ax, y: artY, w: artW, h: 52, dx: 3, dy: 3 }));
+    generated.push(makeBaseEl({
+      id: `asc_art_${shortHash(a.name, 8)}`,
+      type: 'rectangle', x: ax, y: artY, width: artW, height: 52,
+      strokeColor: scheme.stroke, backgroundColor: scheme.bg,
+      fillStyle: 'hachure', strokeWidth: 1.5, roughness: 1, link: a.url,
+      customData: { managedBy: MANAGED_BY, key: `art:${a.name}`, lane: 'progress', kind: 'card', cardTitle: a.name },
+    }));
+    generated.push(makeLine({
+      key: `art_fold:${a.name}`, lane: 'progress', parentKey: `art:${a.name}`,
+      x: ax + artW - 14, y: artY, points: [[0, 0], [0, 14], [14, 14]],
+      stroke: scheme.stroke, strokeWidth: 1.2,
+    }));
+    const shortArtName = a.name.replace('implementation_plan.md', 'impl_plan').replace('.md', '');
+    generated.push(makeText({
+      key: `art_txt:${a.name}`, lane: 'progress', parentKey: `art:${a.name}`,
+      x: ax + 10, y: artY + 10, w: artW - 22, h: 34,
+      text: `★ ${shortArtName}\n点击打开文件`, color: PAL.ink, fontSize: 11.5, fontFamily: 1, kind: 'card-text',
     }));
   });
 
-  // ---------------- Frame 4: 实时 Session 文件监控流 ----------------
-  const topBottom = Math.max(f1H, f2H, f3H) + 48;
-  const totalW = f1W + 48 + f2W + 48 + f3W;
-  const f4X = 0; const f4Y = topBottom; const f4W = Math.max(620, f1W);
-  const f4Cards = [
-    ...monitor.sessions.map((s) => ({
-      key: s.key, text: `${s.label}\n${s.sub}`,
-      stroke: s.isWal ? '#34d399' : '#38bdf8', bg: s.isWal ? '#0a261f' : '#0b1e2e', link: s.url,
-    })),
-    ...monitor.tailEvents.slice(0, 2).map((ev, i) => ({
-      key: `tail:${i}`, text: `事件流 · ${ev}`,
-      stroke: '#fbbf24', bg: '#261d0a', link: null,
-    })),
-  ].slice(0, 6);
-  const f4H = 260;
-  generated.push(makeFrame({
-    key: 'frame_04_sessions', lane: 'sessions', x: f4X, y: f4Y, w: f4W, h: f4H,
-    name: `04 · 实时 Session 文件监控流 (心跳 ${new Date().toLocaleTimeString('zh-CN', { hour12: false })})`,
-  }));
-  const sCols = Math.min(3, Math.max(2, Math.ceil(f4Cards.length / 2)));
-  const sW = Math.max(180, Math.floor((f4W - 44 - (sCols - 1) * 14) / sCols));
-  f4Cards.forEach((sc, i) => {
-    const c = makeCard({
-      key: sc.key, lane: 'sessions',
-      x: f4X + 20 + (i % sCols) * (sW + 14),
-      y: f4Y + 50 + Math.floor(i / sCols) * 66,
-      w: sW, h: 56, text: sc.text, stroke: sc.stroke, bg: sc.bg, fontSize: 12, link: sc.link,
-    });
-    generated.push(c.rect, c.textEl);
+  // Compact task checklist rows
+  const taskStartY = F2_Y + 232;
+  progress.items.slice(0, 3).forEach((it, i) => {
+    const sch = it.status === 'done' ? PAL.green : it.status === 'doing' ? PAL.amber : PAL.slate;
+    generated.push(makeBaseEl({
+      id: `asc_tk_${shortHash(`tk:${i}`, 8)}`,
+      type: 'rectangle', x: F2_X + 24, y: taskStartY + i * 38, width: F2_W - 48, height: 32,
+      strokeColor: sch.stroke, backgroundColor: sch.bg, fillStyle: 'solid', strokeWidth: 1.2, roughness: 0,
+      customData: { managedBy: MANAGED_BY, key: `tk:${i}`, lane: 'progress', kind: 'card' },
+    }));
+    generated.push(makeText({
+      key: `tk_txt:${i}`, lane: 'progress', parentKey: `tk:${i}`,
+      x: F2_X + 34, y: taskStartY + i * 38 + 8, w: F2_W - 68, h: 18,
+      text: `${it.status === 'done' ? '✓' : it.status === 'doing' ? '◐' : '○'} ${shortTitle(it.text, 40)}`,
+      color: PAL.ink, fontSize: 11.5, fontFamily: 2, kind: 'card-text',
+    }));
   });
 
-  // ---------------- Frame 5: 双向指令收件箱 -> Antigravity 对话框 ----------------
-  const f5X = f4X + f4W + 48; const f5Y = topBottom; const f5W = Math.max(580, totalW - f5X);
-  const f5H = 260;
+  // Vertical Git Timeline
+  const gitTopY = F2_Y + 362;
+  generated.push(makeText({
+    key: 'git_head', lane: 'progress', x: F2_X + 24, y: gitTopY - 6, w: F2_W - 48, h: 18,
+    text: `GIT TIMELINE  ·  脏工作区 ${ws.gitStatus.length} 项`,
+    color: PAL.blue.stroke, fontSize: 11.5, fontFamily: 3,
+  }));
+  const commits = ws.gitCommits.length ? ws.gitCommits : ['(非 Git 目录或暂无提交)'];
+  generated.push(makeLine({
+    key: 'git_spine', lane: 'progress',
+    x: F2_X + 34, y: gitTopY + 24,
+    points: [[0, 0], [0, Math.max(30, (commits.length - 1) * 38)]],
+    stroke: PAL.blue.stroke, strokeWidth: 2,
+  }));
+  commits.slice(0, 5).forEach((c, i) => {
+    const cy = gitTopY + 20 + i * 38;
+    generated.push(makeBaseEl({
+      id: `asc_gd_${shortHash(`gd:${i}`, 8)}`,
+      type: 'ellipse', x: F2_X + 28, y: cy + 2, width: 12, height: 12,
+      strokeColor: PAL.blue.stroke, backgroundColor: i === 0 ? PAL.green.accent : PAL.blue.bg,
+      fillStyle: 'solid', strokeWidth: 1.8, roughness: 0,
+      customData: { managedBy: MANAGED_BY, key: `gd:${i}`, lane: 'progress', kind: 'status-dot' },
+    }));
+    generated.push(makeText({
+      key: `gc:${i}`, lane: 'progress',
+      x: F2_X + 50, y: cy, w: F2_W - 76, h: 20,
+      text: c, color: i === 0 ? PAL.ink : PAL.muted, fontSize: 11, fontFamily: 3,
+    }));
+  });
+
+  // ---------------- Frame 3: 代码架构全景 · Layered Architecture ----------------
+  const F3_X = F2_X + F2_W + GAP; const F3_Y = 0; const F3_H = F1_H;
   generated.push(makeFrame({
-    key: 'frame_05_inbox', lane: 'inbox', x: f5X, y: f5Y, w: f5W, h: f5H,
-    name: '05 · 双向指令收件箱 -> Antigravity 对话框',
+    key: 'frame_03_arch', lane: 'arch', x: F3_X, y: F3_Y, w: F3_W, h: F3_H,
+    name: `03 · 代码架构全景 · ${ws.valid ? ws.rootName : 'Domains'}`,
   }));
 
-  const inboxW = Math.max(260, Math.floor((f5W - 56) * 0.54));
+  const rootShape = makeShapeNode({
+    key: 'arch_root', lane: 'arch', type: 'diamond',
+    x: F3_X + 18, y: F3_Y + 228, w: 176, h: 116,
+    label: ws.valid ? `${shortTitle(ws.rootName, 11)}\nEntry Hub` : 'Swarm\nRoot Hub',
+    scheme: PAL.violet, fillStyle: 'cross-hatch', roughness: 1, fontFamily: 1, fontSize: 12, strokeWidth: 2,
+  });
+  generated.push(...rootShape.els);
+
+  const coreColX = F3_X + 228;
+  const metaColX = F3_X + 456;
+  const modW = 198; const modH = 68;
+
+  generated.push(makeText({
+    key: 'arch_col_core', lane: 'arch', x: coreColX, y: F3_Y + 36, w: modW, h: 18,
+    text: 'CORE RUNTIME', color: PAL.violet.stroke, fontSize: 11, fontFamily: 3,
+  }));
+  generated.push(makeText({
+    key: 'arch_col_meta', lane: 'arch', x: metaColX, y: F3_Y + 36, w: modW, h: 18,
+    text: 'SCRIPTS / DOCS / CFG', color: PAL.cyan.stroke, fontSize: 11, fontFamily: 3,
+  }));
+
+  const coreList = ws.valid ? ws.coreModules : (graph?.domains || []).slice(0, 4).map((d) => ({ name: d.label || d.key, fileCount: 0, detail: 'domain', url: null }));
+  const metaList = ws.valid ? ws.metaModules : [];
+  let firstCoreRect = null;
+
+  coreList.forEach((m, i) => {
+    const mc = makeRichCard({
+      key: `core:${safeSlug(m.name, 16)}:${i}`, lane: 'arch',
+      x: coreColX, y: F3_Y + 66 + i * 94, w: modW, h: modH,
+      title: m.name, meta: `${m.fileCount} item · ${shortTitle(m.detail, 18)}`,
+      scheme: PAL.violet, fillStyle: 'hachure', roughness: 1, link: m.url || null, shadow: true,
+    });
+    generated.push(...mc.els);
+    if (i === 0) firstCoreRect = mc.rect;
+    generated.push(...makeCurvedArrow({
+      key: `ca:${i}`, lane: 'arch', srcEl: rootShape.node, dstEl: mc.rect,
+      color: PAL.violet.stroke, strokeWidth: 1.5, startArrowhead: 'bar', endArrowhead: 'triangle',
+      label: i === 0 ? 'runtime' : '',
+    }));
+  });
+
+  metaList.forEach((m, i) => {
+    const mc = makeRichCard({
+      key: `meta:${safeSlug(m.name, 16)}:${i}`, lane: 'arch',
+      x: metaColX, y: F3_Y + 66 + i * 80, w: modW, h: 64,
+      title: m.name, meta: `${m.fileCount} item · ${shortTitle(m.detail, 18)}`,
+      scheme: PAL.cyan, fillStyle: 'solid', roughness: 0, link: m.url || null, shadow: true,
+    });
+    generated.push(...mc.els);
+    if (firstCoreRect && i < 2) {
+      generated.push(...makeCurvedArrow({
+        key: `ma:${i}`, lane: 'arch', srcEl: firstCoreRect, dstEl: mc.rect,
+        color: PAL.cyan.stroke, strokeWidth: 1.3, endArrowhead: 'arrow',
+      }));
+    }
+  });
+
+  // ---------------- Frame 4: 实时 Session 监控与存储条形图 ----------------
+  const ROW2_Y = F1_Y + F1_H + GAP;
+  const F4_H = 310;
+  generated.push(makeFrame({
+    key: 'frame_04_sessions', lane: 'sessions', x: 0, y: ROW2_Y, w: F1_W, h: F4_H,
+    name: `04 · 实时 Session 监控与存储条形图 · Telemetry (${nowStr})`,
+  }));
+
+  generated.push(makeText({
+    key: 'bar_hdr', lane: 'sessions', x: 26, y: ROW2_Y + 38, w: 480, h: 18,
+    text: 'LIVE .DB / .DB-WAL STORAGE FOOTPRINT (MB)', color: PAL.cyan.stroke, fontSize: 11, fontFamily: 3,
+  }));
+  const maxMB = Math.max(10, ...monitor.sessions.map((s) => s.sizeMB));
+  monitor.sessions.forEach((s, i) => {
+    const by = ROW2_Y + 66 + i * 38;
+    const sch = s.isWal ? PAL.green : PAL.blue;
+    const fillW = Math.max(18, Math.round((s.sizeMB / maxMB) * 320));
+    generated.push(makeText({
+      key: `slbl:${i}`, lane: 'sessions', x: 26, y: by + 4, w: 132, h: 18,
+      text: s.label, color: PAL.ink, fontSize: 11.5, fontFamily: 3,
+    }));
+    generated.push(makeBaseEl({
+      id: `asc_bt_${shortHash(`bt:${i}`, 8)}`,
+      type: 'rectangle', x: 162, y: by + 2, width: 320, height: 22,
+      strokeColor: PAL.line, backgroundColor: '#f1f5f9', fillStyle: 'solid', strokeWidth: 1, roughness: 0, link: s.url,
+      customData: { managedBy: MANAGED_BY, key: `bt:${i}`, lane: 'sessions', kind: 'bar-track' },
+    }));
+    generated.push(makeBaseEl({
+      id: `asc_bf_${shortHash(`bf:${i}`, 8)}`,
+      type: 'rectangle', x: 162, y: by + 2, width: fillW, height: 22,
+      strokeColor: sch.stroke, backgroundColor: sch.accent,
+      fillStyle: s.isWal ? 'cross-hatch' : 'hachure', strokeWidth: 1.3, roughness: 0,
+      customData: { managedBy: MANAGED_BY, key: `bf:${i}`, lane: 'sessions', kind: 'bar-fill', parentKey: `bt:${i}` },
+    }));
+    generated.push(makeText({
+      key: `sval:${i}`, lane: 'sessions', x: 492, y: by + 5, w: 120, h: 16,
+      text: s.sizeText, color: PAL.muted, fontSize: 10.5, fontFamily: 3,
+    }));
+  });
+
+  // Terminal live event stream panel (uses light-native palette so Excalidraw Dark Mode renders a crisp true dark terminal!)
+  const termX = 626; const termY = ROW2_Y + 42; const termW = F1_W - termX - 24; const termH = 240;
+  generated.push(makeShadowRect({ key: 'term_sh', lane: 'sessions', parentKey: 'term_box', x: termX, y: termY, w: termW, h: termH, dx: 4, dy: 4, color: PAL.shadow }));
+  generated.push(makeBaseEl({
+    id: `asc_tm_${shortHash('term_box', 8)}`,
+    type: 'rectangle', x: termX, y: termY, width: termW, height: termH,
+    strokeColor: PAL.cyan.stroke, backgroundColor: '#ffffff',
+    fillStyle: 'solid', strokeWidth: 1.8, roughness: 0,
+    customData: { managedBy: MANAGED_BY, key: 'term_box', lane: 'sessions', kind: 'card', cardTitle: 'Live Transcript Tail' },
+  }));
+  // macOS-style traffic light dots inside terminal header
+  [PAL.rose.accent, PAL.amber.accent, PAL.green.accent].forEach((col, i) => {
+    generated.push(makeBaseEl({
+      id: `asc_td_${i}`, type: 'ellipse', x: termX + 14 + i * 16, y: termY + 12, width: 9, height: 9,
+      strokeColor: col, backgroundColor: col, fillStyle: 'solid', strokeWidth: 0, roughness: 0,
+      customData: { managedBy: MANAGED_BY, key: `term_dot:${i}`, lane: 'sessions', kind: 'status-dot', parentKey: 'term_box' },
+    }));
+  });
+  generated.push(makeText({
+    key: 'term_title', lane: 'sessions', parentKey: 'term_box',
+    x: termX + 68, y: termY + 9, w: termW - 84, h: 16,
+    text: `transcript.jsonl · live tail (${nowStr})`, color: PAL.subtle, fontSize: 10.5, fontFamily: 3, kind: 'card-text',
+  }));
+  const termLines = monitor.tailEvents.length
+    ? monitor.tailEvents.slice(0, 5)
+    : ['> watcher active · listening 5 sources', '> waiting for next session event...'];
+  termLines.forEach((ln, i) => {
+    generated.push(makeText({
+      key: `term_ln:${i}`, lane: 'sessions', parentKey: 'term_box',
+      x: termX + 14, y: termY + 42 + i * 36, w: termW - 28, h: 28,
+      text: ln, color: i === 0 ? PAL.green.stroke : PAL.blue.stroke, fontSize: 10.5, fontFamily: 3, kind: 'card-text',
+    }));
+  });
+
+  // ---------------- Frame 5: 双向指令指挥台 -> Antigravity 对话框 ----------------
+  const F5_X = F1_W + GAP; const F5_W = TOTAL_W - F5_X; const F5_H = F4_H;
+  generated.push(makeFrame({
+    key: 'frame_05_inbox', lane: 'inbox', x: F5_X, y: ROW2_Y, w: F5_W, h: F5_H,
+    name: '05 · 双向指令指挥台 -> Antigravity 对话框',
+  }));
+
+  const inboxW = Math.floor((F5_W - 140) * 0.56);
   const inboxZone = makeBaseEl({
     id: `asc_iz_${shortHash('inbox_zone', 10)}`,
     type: 'rectangle',
-    x: f5X + 20, y: f5Y + 46, width: inboxW, height: f5H - 66,
-    strokeColor: '#38bdf8', backgroundColor: '#061826', strokeWidth: 2, strokeStyle: 'dashed',
+    x: F5_X + 24, y: ROW2_Y + 44, width: inboxW, height: F5_H - 68,
+    strokeColor: PAL.blue.stroke, backgroundColor: PAL.blue.bg,
+    fillStyle: 'hachure', strokeWidth: 2.5, strokeStyle: 'dashed', roughness: 1,
     customData: { managedBy: MANAGED_BY, key: 'inbox_zone', lane: 'inbox', kind: 'inbox-zone' },
   });
   generated.push(inboxZone);
-  generated.push(makeLabel({
-    key: 'inbox_help', lane: 'inbox', parentKey: 'inbox_zone',
-    x: f5X + 34, y: f5Y + 56, w: inboxW - 28,
-    text: '在此框内直接写文字 (或画布任意处加前缀):\n>> 指令 / @agy: 指令  → 自动填入对话框 Pill\n>>! 指令 / @agy! 指令 → 立即发送到当前对话\n@new! 指令           → 新建对话执行',
-    color: '#7dd3fc', fontSize: 12,
+  generated.push(makeText({
+    key: 'inbox_title', lane: 'inbox', parentKey: 'inbox_zone',
+    x: F5_X + 42, y: ROW2_Y + 58, w: inboxW - 36, h: 26,
+    text: '在此虚线区直接输入指令并保存 ↓', color: PAL.blue.stroke, fontSize: 17, fontFamily: 1, kind: 'label',
   }));
 
-  const recX = f5X + 36 + inboxW;
-  const recW = f5W - (recX - f5X) - 20;
-  generated.push(makeLabel({
-    key: 'receipt_head', lane: 'inbox',
-    x: recX, y: f5Y + 44, w: recW,
-    text: `同步回执 (最近 ${Math.min(4, commandQueue.length)} / ${commandQueue.length} 条)`,
-    color: '#fde68a', fontSize: 12,
+  // 3 colored syntax pills at bottom of inbox
+  const pills = [
+    { txt: '>> 填入对话框', sch: PAL.blue },
+    { txt: '>>! 立即发送', sch: PAL.green },
+    { txt: '@new! 新建会话', sch: PAL.violet },
+  ];
+  const pillW = Math.floor((inboxW - 56) / 3);
+  pills.forEach((p, i) => {
+    const px = F5_X + 40 + i * (pillW + 10);
+    const py = ROW2_Y + F5_H - 68;
+    generated.push(makeBaseEl({
+      id: `asc_pl_${i}`, type: 'rectangle', x: px, y: py, width: pillW, height: 28,
+      strokeColor: p.sch.stroke, backgroundColor: PAL.cardBg, fillStyle: 'solid', strokeWidth: 1.4, roughness: 0,
+      customData: { managedBy: MANAGED_BY, key: `pill:${i}`, lane: 'inbox', kind: 'accent-bar', parentKey: 'inbox_zone' },
+    }));
+    generated.push(makeText({
+      key: `pill_t:${i}`, lane: 'inbox', parentKey: 'inbox_zone',
+      x: px + 6, y: py + 6, w: pillW - 12, h: 16,
+      text: p.txt, color: p.sch.stroke, fontSize: 10.5, fontFamily: 3, align: 'center', kind: 'label',
+    }));
+  });
+
+  // Receipts panel
+  const recX = F5_X + inboxW + 114;
+  const recW = F5_W - (recX - F5_X) - 24;
+  const recPanel = makeBaseEl({
+    id: `asc_rp_${shortHash('receipt_panel', 8)}`,
+    type: 'rectangle', x: recX, y: ROW2_Y + 44, width: recW, height: F5_H - 68,
+    strokeColor: PAL.slate.stroke, backgroundColor: PAL.cardBg, fillStyle: 'solid', strokeWidth: 1.5, roughness: 0,
+    customData: { managedBy: MANAGED_BY, key: 'receipt_panel', lane: 'inbox', kind: 'card', cardTitle: 'Sync Receipts' },
+  });
+  generated.push(makeShadowRect({ key: 'rp_sh', lane: 'inbox', parentKey: 'receipt_panel', x: recX, y: ROW2_Y + 44, w: recW, h: F5_H - 68, dx: 4, dy: 4 }));
+  generated.push(recPanel);
+  generated.push(makeText({
+    key: 'rec_hdr', lane: 'inbox', parentKey: 'receipt_panel',
+    x: recX + 16, y: ROW2_Y + 56, w: recW - 32, h: 20,
+    text: `SYNC RECEIPTS  (${commandQueue.length} total)`, color: PAL.ink, fontSize: 12, fontFamily: 3, kind: 'card-text',
+  }));
+
+  generated.push(...makeCurvedArrow({
+    key: 'inbox_to_rec', lane: 'inbox', srcEl: inboxZone, dstEl: recPanel,
+    color: PAL.blue.stroke, strokeWidth: 2.8, startArrowhead: 'dot', endArrowhead: 'triangle',
+    label: '900ms',
   }));
 
   const recentCmds = (Array.isArray(commandQueue) ? commandQueue : []).slice(0, 4);
   if (recentCmds.length === 0) {
-    const emptyRc = makeCard({
-      key: 'receipt_empty', lane: 'inbox', x: recX, y: f5Y + 68, w: recW, h: 46,
-      text: '暂无指令 · 在左侧虚线框内添加文本并保存即可同步',
-      stroke: '#64748b', bg: '#161b22', fontSize: 11,
-    });
-    generated.push(emptyRc.rect, emptyRc.textEl);
+    generated.push(makeText({
+      key: 'rec_empty', lane: 'inbox', parentKey: 'receipt_panel',
+      x: recX + 16, y: ROW2_Y + 110, w: recW - 32, h: 48,
+      text: '暂无同步指令\n在左侧虚线框写字即可自动回传\n到 Antigravity 对话框提示词',
+      color: PAL.subtle, fontSize: 12, fontFamily: 1, align: 'center', kind: 'card-text',
+    }));
   } else {
     recentCmds.forEach((cmd, i) => {
-      const label = receiptStatusLabel(cmd.status);
-      const col = cmd.status === 'dispatched' ? '#34d399' : cmd.status === 'synced_composer' ? '#38bdf8' : '#fbbf24';
-      const rc = makeCard({
-        key: `rc:${cmd.commandId || cmd.cmdHash}`, lane: 'inbox',
-        x: recX, y: f5Y + 68 + i * 44, w: recW, h: 38,
-        text: `${label} ${String(cmd.prompt || '').slice(0, 24)}`,
-        stroke: col, bg: '#111827', fontSize: 11,
-      });
-      generated.push(rc.rect, rc.textEl);
+      const info = receiptStatusInfo(cmd.status);
+      const ry = ROW2_Y + 86 + i * 44;
+      generated.push(makeBaseEl({
+        id: `asc_rl_${i}`, type: 'ellipse', x: recX + 16, y: ry + 11, width: 10, height: 10,
+        strokeColor: info.scheme.stroke, backgroundColor: info.scheme.accent, fillStyle: 'solid', strokeWidth: 1, roughness: 0,
+        customData: { managedBy: MANAGED_BY, key: `rl:${i}`, lane: 'inbox', kind: 'status-dot', parentKey: 'receipt_panel' },
+      }));
+      generated.push(makeText({
+        key: `rt:${i}`, lane: 'inbox', parentKey: 'receipt_panel',
+        x: recX + 34, y: ry + 5, w: recW - 48, h: 24,
+        text: `${info.label} ${shortTitle(cmd.prompt, 24)}`,
+        color: PAL.ink, fontSize: 11.5, fontFamily: 3, kind: 'card-text',
+      }));
     });
   }
 
@@ -1325,15 +1734,15 @@ export function compileExcalidrawDocument({
     elements: merged.elements,
     appState: {
       ...(parsedExisting?.appState || {}),
-      viewBackgroundColor: parsedExisting?.appState?.viewBackgroundColor || '#090d16',
-      gridSize: parsedExisting?.appState?.gridSize ?? 20,
-      theme: 'dark',
+      viewBackgroundColor: PAL.bg,
+      gridSize: 20,
+      theme: 'light',
     },
     files: parsedExisting?.files || {},
   };
 
   const fileName = buildOutputFileName(scope, scoped.label, scoped.seed);
-  const title = `Swarm Canvas Full Board · ${scoped.label}`;
+  const title = `Swarm Canvas War Room · ${scoped.label}`;
   return {
     ok: true,
     fileName,
@@ -1348,7 +1757,7 @@ export function compileExcalidrawDocument({
       hasTaskMd: progress.total > 0,
       gitCommitCount: ws.gitCommits.length,
       gitDirtyCount: ws.gitStatus.length,
-      moduleCount: ws.modules.length,
+      moduleCount: ws.coreModules.length + ws.metaModules.length,
       monitoredSessionCount: monitor.sessions.length,
     },
   };
