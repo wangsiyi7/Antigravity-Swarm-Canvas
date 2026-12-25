@@ -1,0 +1,39 @@
+{
+  "name": "antigravity-swarm-canvas",
+  "version": "4.1.0",
+  "type": "module",
+  "license": "MIT",
+  "description": "Spatial A2A Swarm Canvas & 3D Spiral Galaxy Workspace MCP App for Antigravity (Excalidraw UX, Native Swarm Board, DIY Config & Multi-CLI Ready)",
+  "homepage": "https://wangsiyi7.github.io/Antigravity-Swarm-Canvas/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/wangsiyi7/Antigravity-Swarm-Canvas.git"
+  },
+  "keywords": [
+    "antigravity",
+    "mcp-app",
+    "mcp",
+    "swarm",
+    "a2a",
+    "canvas",
+    "excalidraw",
+    "knowledge-graph",
+    "codex",
+    "claude-code"
+  ],
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "smoke": "node scripts/smoke-test.mjs",
+    "test": "node scripts/smoke-test.mjs",
+    "verify": "node scripts/build.mjs && node scripts/smoke-test.mjs",
+    "deploy": "node scripts/deploy-plugin.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/ext-apps": "^1.0.0",
+    "@modelcontextprotocol/sdk": "^1.12.0",
+    "zod": "^3.25.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
+  }
+}

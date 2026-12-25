@@ -1,0 +1,774 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark" data-sky="nebulapkm_void">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>A2A 蜂群画布</title>
+  <style>/*__INLINE_CSS__*/</style>
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Top Command Bar -->
+    <header class="topbar" aria-label="画布控制栏">
+      <div class="brand-cluster">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="5" cy="7" r="2.2"></circle>
+            <circle cx="19" cy="6" r="2.2"></circle>
+            <circle cx="12" cy="12" r="2.8"></circle>
+            <circle cx="7" cy="19" r="2"></circle>
+            <circle cx="18" cy="18" r="2"></circle>
+            <path d="M7 8l3 2.4M17 7.4L14.2 10M10.4 14.3L8.3 17.2M13.9 14l2.7 2.5" stroke-linecap="round"></path>
+          </svg>
+        </span>
+        <div class="brand-text">
+          <h1 class="brand-title">A2A 蜂群画布</h1>
+          <span id="stats-pill" class="stats-pill tabular">加载中…</span>
+        </div>
+        <button type="button" id="swarm-pulse-btn" class="swarm-pulse-btn" title="点击打开实时执行状态浮舱">
+          <span class="pulse-bars" aria-hidden="true"><i></i><i></i><i></i></span>
+          <span id="source-pill" class="source-pill-text">探测中</span>
+        </button>
+      </div>
+
+      <div class="mode-segment" role="group" aria-label="画布排列模式">
+        <span class="mode-indicator" id="mode-indicator" aria-hidden="true"></span>
+        <button type="button" class="seg-btn is-active" data-mode="project_zones">项目星域</button>
+        <button type="button" class="seg-btn" data-mode="hive_cells">蜂巢图</button>
+        <button type="button" class="seg-btn" data-mode="mentions_graph">通信图</button>
+        <button type="button" class="seg-btn" data-mode="exec_space">执行空间</button>
+        <button type="button" class="seg-btn" data-mode="tier_lanes">S1–S4</button>
+        <button type="button" class="seg-btn" data-mode="domain_zones">业务域</button>
+      </div>
+
+      <div class="toolbar-actions">
+        <button type="button" id="btn-new-session" class="new-session-btn" title="在画布上新建 Antigravity 任务或空白对话 (N)">
+          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true">
+            <path d="M12 5v14M5 12h14" stroke-linecap="round"></path>
+          </svg>
+          <span>新建任务</span>
+        </button>
+
+        <div class="search-box" role="search">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="11" cy="11" r="7"></circle>
+            <path d="M20 20l-3.5-3.5" stroke-linecap="round"></path>
+          </svg>
+          <input id="search-input" type="search" placeholder="筛选项目 / 标题…" autocomplete="off" aria-label="筛选节点" />
+          <button type="button" id="btn-cmd-open" class="kbd-badge" title="打开快速命令面板 (Ctrl+K)">Ctrl+K</button>
+        </div>
+
+        <button type="button" id="btn-sky-picker" class="chip-toggle sky-btn" title="切换星空流动皮肤与热力着色">
+          <span class="sky-swatch-dot" id="sky-current-dot" aria-hidden="true"></span>
+          <span>星空</span>
+        </button>
+        <button type="button" id="btn-native-swarms" class="chip-toggle swarm-native-btn" title="打开 Antigravity 原生 /swarm 蜂群总览、Hive 蜂巢与 @mention 通信回放">
+          <span class="bee-dot" aria-hidden="true"></span>
+          <span>原生蜂群 <strong id="native-swarm-count" class="tabular">0</strong></span>
+        </button>
+        <button type="button" id="btn-overview" class="chip-toggle" title="打开详细概览与额度消耗观测站">概览·额度</button>
+        <button type="button" id="btn-steward" class="chip-toggle steward-btn" title="调度 Antigravity 原生模型蜂群管家整理画布">蜂群管家</button>
+
+        <button type="button" id="btn-toggle-archived" class="chip-toggle" aria-pressed="false" title="显示或隐藏已归档对话节点">含归档</button>
+        <button type="button" id="btn-toggle-auto-edges" class="chip-toggle is-on" aria-pressed="true" title="显示自动发现的隐性关联边">自动边</button>
+        <button type="button" id="btn-toggle-focus-ego" class="chip-toggle" aria-pressed="false" title="仅高亮当前选中节点的一跳邻域">聚焦</button>
+
+        <button type="button" id="btn-sidebar-ctl" class="sidebar-ctl-btn" title="无损收纳或还原左侧原生对话列表（0 删除 · 自动快照）">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="16" rx="2"></rect>
+            <path d="M9 4v16"></path>
+          </svg>
+          <span id="sidebar-ctl-label">隐藏左侧</span>
+        </button>
+
+        <button type="button" id="btn-refresh" class="icon-btn" title="刷新图谱与实时状态" aria-label="刷新图谱">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"></path>
+            <path d="M21 3v5h-5"></path>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Sky Skin Popover -->
+    <div id="sky-popover" class="sky-popover" hidden aria-label="星空皮肤与流动控制">
+      <div class="pop-title">星空艺术皮肤</div>
+      <div class="sky-grid">
+        <button type="button" class="sky-card is-active" data-sky="nebulapkm_void">
+          <span class="sky-preview sp-nebulapkm"></span>
+          <span>知识星云</span>
+        </button>
+        <button type="button" class="sky-card" data-sky="obsidian_nebula">
+          <span class="sky-preview sp-obsidian"></span>
+          <span>深空星云</span>
+        </button>
+        <button type="button" class="sky-card" data-sky="aurora_jade">
+          <span class="sky-preview sp-aurora"></span>
+          <span>极光翡翠</span>
+        </button>
+        <button type="button" class="sky-card" data-sky="solar_amber">
+          <span class="sky-preview sp-solar"></span>
+          <span>琥珀星尘</span>
+        </button>
+        <button type="button" class="sky-card sky-card-wide" data-sky="pulsar_violet">
+          <span class="sky-preview sp-pulsar"></span>
+          <span>脉冲星紫</span>
+        </button>
+      </div>
+      <div class="pop-title" style="margin-top:10px;">星系核心形态</div>
+      <div class="flow-row galaxy-row" role="group" aria-label="星系核心形态">
+        <button type="button" class="mini-btn is-on" data-galaxy="spiral">旋涡星系</button>
+        <button type="button" class="mini-btn" data-galaxy="horizon">银河地平线</button>
+        <button type="button" class="mini-btn" data-galaxy="deepfield">纯粹深空</button>
+      </div>
+      <div class="pop-title" style="margin-top:10px;">流动强度</div>
+      <div class="flow-row" role="group" aria-label="星空流动强度">
+        <button type="button" class="mini-btn" data-flow="calm">静谧</button>
+        <button type="button" class="mini-btn is-on" data-flow="normal">标准</button>
+        <button type="button" class="mini-btn" data-flow="meteor">流星雨</button>
+        <button type="button" class="mini-btn" data-flow="off">静止</button>
+      </div>
+      <div class="pop-title" style="margin-top:10px;">星云艺术强度</div>
+      <div class="flow-row intensity-row" role="group" aria-label="星云艺术强度">
+        <button type="button" class="mini-btn" data-intensity="subtle">柔和</button>
+        <button type="button" class="mini-btn is-on" data-intensity="rich">丰富</button>
+        <button type="button" class="mini-btn" data-intensity="cinematic">沉浸</button>
+      </div>
+      <label class="check-row" style="margin-top:10px;">
+        <input type="checkbox" id="chk-heatmap" />
+        <span>按对话额度消耗着色（热力图）</span>
+      </label>
+      <label class="check-row" style="margin-top:6px;">
+        <input type="checkbox" id="chk-follow-light" />
+        <span>跟随宿主浅色主题（默认沉浸深空）</span>
+      </label>
+    </div>
+
+    <!-- Live Execution State HUD Popover -->
+    <aside id="exec-hud" class="exec-hud" hidden aria-label="实时执行状态空间浮舱">
+      <div class="hud-head">
+        <div>
+          <div class="inspector-kicker">LIVE EXECUTION HUD</div>
+          <strong class="hud-title">执行状态空间</strong>
+        </div>
+        <div class="hud-head-actions">
+          <button type="button" id="btn-hud-poll" class="mini-btn" aria-pressed="false" title="每 5 秒自动刷新运行状态">5s轮询</button>
+          <button type="button" id="btn-hud-close" class="icon-btn" aria-label="关闭执行浮舱">×</button>
+        </div>
+      </div>
+      <div id="exec-hud-stats" class="hud-stats tabular"></div>
+      <div id="exec-hud-list" class="hud-list"></div>
+    </aside>
+
+    <!-- Enhanced Animated Status Toast -->
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden>
+      <span class="toast-dot" aria-hidden="true"></span>
+      <span id="toast-msg" class="toast-msg"></span>
+      <button type="button" id="toast-action" class="toast-action" hidden></button>
+      <span class="toast-progress" id="toast-progress" aria-hidden="true"></span>
+    </div>
+
+    <!-- Main Infinite Canvas Stage -->
+    <main id="viewport" class="viewport" aria-label="无限空间画布">
+      <!-- Cosmic Parallax Starfield Background Canvas -->
+      <canvas id="starfield-canvas" class="starfield-canvas" aria-hidden="true"></canvas>
+
+      <div id="world" class="world">
+        <div id="zones-layer" class="zones-layer"></div>
+
+        <!-- SVG Edges & Flowing Data Packets Layer -->
+        <svg id="edges-layer" class="edges-layer" aria-hidden="true">
+          <defs>
+            <filter id="edge-glow" x="-25%" y="-25%" width="150%" height="150%">
+              <feGaussianBlur stdDeviation="3.2" result="blur"></feGaussianBlur>
+              <feMerge>
+                <feMergeNode in="blur"></feMergeNode>
+                <feMergeNode in="SourceGraphic"></feMergeNode>
+              </feMerge>
+            </filter>
+            <marker id="arr-feeds_context" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#38bdf8"></path>
+            </marker>
+            <marker id="arr-spawns" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#34d399"></path>
+            </marker>
+            <marker id="arr-depends_on" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#fbbf24"></path>
+            </marker>
+            <marker id="arr-a2a_route" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#a78bfa"></path>
+            </marker>
+            <marker id="arr-parent_child" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#2dd4bf"></path>
+            </marker>
+            <marker id="arr-uuid_ref" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#60a5fa"></path>
+            </marker>
+            <marker id="arr-semantic_ref" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+              <path d="M 0 2 L 8 5 L 0 8 z" fill="#64748b"></path>
+            </marker>
+          </defs>
+          <g id="edges-group"></g>
+          <circle id="draft-origin" class="draft-origin" r="6" cx="0" cy="0" hidden></circle>
+          <path id="draft-wire" class="draft-wire" d="" hidden></path>
+        </svg>
+
+        <!-- Snap Alignment Guides SVG Layer -->
+        <svg id="guides-layer" class="guides-layer" aria-hidden="true">
+          <line id="guide-h" class="snap-guide" x1="0" y1="0" x2="0" y2="0" hidden></line>
+          <line id="guide-v" class="snap-guide" x1="0" y1="0" x2="0" y2="0" hidden></line>
+        </svg>
+
+        <div id="nodes-layer" class="nodes-layer"></div>
+        <div id="notes-layer" class="notes-layer"></div>
+      </div>
+
+      <!-- Marquee Box-Selection Overlay -->
+      <div id="marquee-box" class="marquee-box" hidden>
+        <span id="marquee-count" class="marquee-count tabular">0</span>
+      </div>
+
+      <!-- Excalidraw-Style Top-Centered Numbered Floating Toolbar (1-6 + Lock + Undo/Redo) -->
+      <nav id="tool-dock" class="excal-toolbar" aria-label="Excalidraw 画布工具栏">
+        <div class="dock-tools">
+          <span id="dock-indicator" class="dock-indicator" aria-hidden="true"></span>
+          <button type="button" class="dock-btn" data-tool="hand" title="抓手漫游 (1 / H)">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">
+              <path d="M18 11V6a2 2 0 0 0-4 0v4M14 10V4a2 2 0 0 0-4 0v6M10 10V6a2 2 0 0 0-4 0v9a6 6 0 0 0 6 6h2a6 6 0 0 0 6-6v-4a2 2 0 0 0-2-2z" stroke-linejoin="round"></path>
+            </svg>
+            <kbd class="tool-num">1</kbd>
+          </button>
+          <button type="button" class="dock-btn is-active" data-tool="move" title="选择与移动 (2 / V) · 双击节点直达 · 双击空白新建">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">
+              <path d="M5 3l14 9-6.5 1.5L9 20z" stroke-linejoin="round"></path>
+            </svg>
+            <kbd class="tool-num">2</kbd>
+          </button>
+          <button type="button" class="dock-btn" data-tool="box" title="框选多选 (3 / B) · 拖拽框选多个节点">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">
+              <path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3" stroke-linecap="round"></path>
+              <rect x="8" y="8" width="8" height="8" rx="1" stroke-dasharray="2 2"></rect>
+            </svg>
+            <kbd class="tool-num">3</kbd>
+          </button>
+          <button type="button" class="dock-btn dock-btn-accent" data-tool="create" title="新建对话印章 (4 / N) · 点击画布任意位置创建新对话/任务">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <rect x="3" y="4" width="18" height="16" rx="3"></rect>
+              <path d="M12 8.5v7M8.5 12h7" stroke-linecap="round"></path>
+            </svg>
+            <kbd class="tool-num">4</kbd>
+          </button>
+          <button type="button" class="dock-btn" data-tool="wire" title="引用连线 (5 / C) · 拖拽节点间建立 A2A 引用">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">
+              <circle cx="5" cy="18" r="2.5"></circle>
+              <circle cx="19" cy="6" r="2.5"></circle>
+              <path d="M7.5 18C13 18 11 6 16.5 6" stroke-linecap="round"></path>
+            </svg>
+            <kbd class="tool-num">5</kbd>
+          </button>
+          <button type="button" class="dock-btn" data-tool="note" title="空间便签 (6 / T) · 点击画布任意位置记录想法，可一键转为对话任务">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">
+              <path d="M5 4h14v11l-5 5H5z" stroke-linejoin="round"></path>
+              <path d="M14 20v-5h5" stroke-linejoin="round"></path>
+            </svg>
+            <kbd class="tool-num">6</kbd>
+          </button>
+        </div>
+        <span class="dock-sep" aria-hidden="true"></span>
+        <div class="dock-extras">
+          <button type="button" id="btn-tool-lock" class="dock-icon-btn" aria-pressed="false" title="锁定当前工具不自动切回选择 (Q)">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <rect x="5" y="11" width="14" height="9" rx="2"></rect>
+              <path d="M8 11V7a4 4 0 0 1 8 0v4" stroke-linecap="round"></path>
+            </svg>
+          </button>
+          <button type="button" id="btn-undo" class="dock-icon-btn" disabled title="撤销上次移动 (Ctrl+Z)">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M9 14L4 9l5-5"></path>
+              <path d="M4 9h11a5 5 0 0 1 0 10h-2" stroke-linecap="round"></path>
+            </svg>
+          </button>
+          <button type="button" id="btn-redo" class="dock-icon-btn" disabled title="重做移动 (Ctrl+Shift+Z / Ctrl+Y)">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M15 14l5-5-5-5"></path>
+              <path d="M20 9H9a5 5 0 0 0 0 10h2" stroke-linecap="round"></path>
+            </svg>
+          </button>
+          <button type="button" id="btn-toggle-flow" class="dock-icon-btn is-on" aria-pressed="true" title="开关连线流光粒子动画">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M13 2L4 14h7l-1 8 10-12h-7z" stroke-linejoin="round"></path>
+            </svg>
+          </button>
+          <button type="button" id="btn-replay-toggle" class="dock-icon-btn" aria-pressed="false" title="开启画布时间线演化回放">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <circle cx="12" cy="12" r="9"></circle>
+              <path d="M10 8.5l5.5 3.5-5.5 3.5z" fill="currentColor"></path>
+            </svg>
+          </button>
+          <button type="button" id="btn-align-selected" class="dock-icon-btn" disabled title="自动对齐已选节点（>=2 个节点可用）">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M4 5v14" stroke-linecap="round"></path>
+              <rect x="8" y="6" width="12" height="4" rx="1"></rect>
+              <rect x="8" y="14" width="8" height="4" rx="1"></rect>
+            </svg>
+          </button>
+          <button type="button" id="btn-shortcuts" class="dock-icon-btn dock-kbd-btn" title="快捷键速查表 (?)">?</button>
+        </div>
+      </nav>
+
+      <!-- Zoom Controls -->
+      <div class="zoom-controls" role="group" aria-label="画布缩放控制">
+        <button type="button" id="btn-zoom-out" class="icon-btn" title="缩小 (−)">−</button>
+        <span id="zoom-readout" class="zoom-readout tabular">100%</span>
+        <button type="button" id="btn-zoom-in" class="icon-btn" title="放大 (+)">+</button>
+        <button type="button" id="btn-fit" class="mini-btn" title="适配全图 (F / 0)">全图</button>
+        <button type="button" id="btn-reset-layout" class="mini-btn" title="重置手动拖拽坐标">重排</button>
+      </div>
+
+      <!-- Legend -->
+      <aside class="legend-card" aria-label="连线图例与快捷键">
+        <div class="legend-row"><span class="lg-line lg-feeds"></span><span>引用</span></div>
+        <div class="legend-row"><span class="lg-line lg-spawns"></span><span>派生</span></div>
+        <div class="legend-row"><span class="lg-line lg-depends"></span><span>依赖</span></div>
+        <div class="legend-row"><span class="lg-line lg-route"></span><span>路由</span></div>
+        <div class="legend-row"><span class="lg-line lg-auto"></span><span>自动</span></div>
+        <span class="legend-hint">N/双击空白 新建对话 · 右键菜单 · 1-6 切工具 · ? 速查</span>
+      </aside>
+
+      <!-- Interactive Minimap -->
+      <div class="minimap-wrap" aria-label="缩略导航地图">
+        <div class="minimap-head tabular">
+          <span class="minimap-title">空间雷达</span>
+          <span id="minimap-coords" class="minimap-coords">0, 0 · 72%</span>
+        </div>
+        <svg id="minimap-svg" class="minimap-svg" viewBox="0 0 200 116"></svg>
+      </div>
+
+      <!-- Floating Swarm A2A Multi-Select Action Bar -->
+      <div id="a2a-bar" class="a2a-bar" hidden>
+        <span id="a2a-count" class="a2a-count tabular">已选 0</span>
+        <button type="button" id="btn-a2a-align" class="bar-btn" hidden>整齐对齐</button>
+        <button type="button" id="btn-a2a-chain" class="bar-btn" hidden>串联连线</button>
+        <button type="button" id="btn-a2a-inject" class="bar-btn bar-primary">注入当前对话</button>
+        <button type="button" id="btn-a2a-spawn" class="bar-btn bar-accent">孵化派生对话</button>
+        <button type="button" id="btn-a2a-connect" class="bar-btn" hidden>连线选中(2)</button>
+        <button type="button" id="btn-a2a-clear" class="bar-btn bar-ghost">清空</button>
+      </div>
+
+      <!-- Canvas Timeline Replay Bar (Swarm-style) -->
+      <div id="replay-bar" class="replay-bar" hidden aria-label="画布时间线演化回放">
+        <button type="button" id="cv-rp-start" class="mini-btn" title="回到起点">⏮</button>
+        <button type="button" id="cv-rp-back" class="mini-btn" title="上一节点">◀</button>
+        <button type="button" id="cv-rp-play" class="mini-btn bar-primary" title="播放/暂停">▶</button>
+        <button type="button" id="cv-rp-fwd" class="mini-btn" title="下一节点">▶|</button>
+        <input type="range" id="cv-rp-slider" class="rp-slider" min="0" max="0" value="0" aria-label="回放进度" />
+        <select id="cv-rp-speed" class="rp-speed" aria-label="回放倍速">
+          <option value="0.5">0.5×</option>
+          <option value="1" selected>1×</option>
+          <option value="2">2×</option>
+          <option value="4">4×</option>
+        </select>
+        <button type="button" id="cv-rp-live" class="mini-btn is-on">Live</button>
+        <span id="cv-rp-label" class="rp-label tabular">实时全量</span>
+      </div>
+
+      <div id="canvas-empty" class="canvas-empty" hidden></div>
+    </main>
+
+    <!-- Right 4-Tab AgentCard Inspector & Direct Transcript Drawer -->
+    <aside id="inspector" class="inspector" aria-label="节点 AgentCard 详情" hidden>
+      <div class="inspector-head">
+        <div>
+          <div class="inspector-kicker">A2A AGENT CARD · DIRECT VIEW</div>
+          <h2 id="insp-title" class="inspector-title">选择节点</h2>
+        </div>
+        <button type="button" id="btn-insp-close" class="icon-btn" aria-label="关闭详情抽屉">×</button>
+      </div>
+      <div class="insp-tabs insp-tabs-4" role="tablist" aria-label="节点详情分页">
+        <span id="insp-tab-indicator" class="insp-tab-indicator" aria-hidden="true"></span>
+        <button type="button" class="insp-tab is-active" role="tab" aria-selected="true" data-insp-tab="stream">对话流</button>
+        <button type="button" class="insp-tab" role="tab" aria-selected="false" data-insp-tab="overview">概览额度</button>
+        <button type="button" class="insp-tab" role="tab" aria-selected="false" data-insp-tab="relations">关联拓扑</button>
+        <button type="button" class="insp-tab" role="tab" aria-selected="false" data-insp-tab="artifacts">产物蜂群</button>
+      </div>
+      <div id="insp-body" class="inspector-body"></div>
+    </aside>
+
+    <!-- Edge Inspector Floating Chip -->
+    <div id="edge-popover" class="edge-popover" hidden>
+      <div class="edge-pop-head">
+        <strong id="edge-pop-type">关系边</strong>
+        <button type="button" id="btn-edge-pop-close" class="icon-btn" aria-label="关闭">×</button>
+      </div>
+      <div id="edge-pop-desc" class="edge-pop-desc"></div>
+      <div class="edge-pop-actions">
+        <button type="button" id="btn-edge-pop-focus-src" class="mini-btn">看起点</button>
+        <button type="button" id="btn-edge-pop-focus-dst" class="mini-btn">看终点</button>
+        <button type="button" id="btn-edge-pop-delete" class="mini-btn btn-danger">移除边</button>
+      </div>
+    </div>
+
+    <!-- Dialog: Official-Style Native Swarm Board (Overview / Hive+Mentions Graph Replay / Board / Members) -->
+    <dialog id="dlg-swarm-board" closedby="any" class="modal-dlg swarm-dlg">
+      <div class="dlg-form sb-shell">
+        <div class="dlg-head">
+          <div style="min-width:0;flex:1;">
+            <div class="inspector-kicker">ANTIGRAVITY NATIVE SWARM BOARD</div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:3px;">
+              <select id="sb-select" class="sb-select" aria-label="选择原生蜂群"></select>
+              <span id="sb-meta" class="kw-chip tabular">读取中…</span>
+            </div>
+          </div>
+          <button type="button" class="icon-btn" data-close-dlg="dlg-swarm-board" aria-label="关闭蜂群看板">×</button>
+        </div>
+
+        <div class="insp-tabs insp-tabs-4" role="tablist" aria-label="原生蜂群视图" style="margin:0;">
+          <span id="sb-tab-indicator" class="insp-tab-indicator" aria-hidden="true"></span>
+          <button type="button" class="insp-tab is-active" role="tab" aria-selected="true" data-sb-tab="overview">Overview</button>
+          <button type="button" class="insp-tab" role="tab" aria-selected="false" data-sb-tab="graph">Graph 双图</button>
+          <button type="button" class="insp-tab" role="tab" aria-selected="false" data-sb-tab="board">Board 留言</button>
+          <button type="button" class="insp-tab" role="tab" aria-selected="false" data-sb-tab="members">Members 名册</button>
+        </div>
+
+        <div class="sb-pane" data-sb-pane="overview" id="sb-body-overview"></div>
+
+        <div class="sb-pane" data-sb-pane="graph" hidden>
+          <div class="sb-player">
+            <div class="sb-player-row">
+              <button type="button" id="sb-start" class="mini-btn" title="回到起点">⏮</button>
+              <button type="button" id="sb-back" class="mini-btn" title="上一帖">◀</button>
+              <button type="button" id="sb-play" class="mini-btn bar-primary" title="播放/暂停回放">▶</button>
+              <button type="button" id="sb-fwd" class="mini-btn" title="下一帖">▶|</button>
+              <input id="sb-slider" class="rp-slider" type="range" min="0" max="0" value="0" aria-label="消息板回放进度" />
+              <select id="sb-speed" class="rp-speed" aria-label="回放速度">
+                <option value="0.5">0.5×</option>
+                <option value="1" selected>1×</option>
+                <option value="2">2×</option>
+                <option value="4">4×</option>
+              </select>
+              <button type="button" id="sb-live-btn" class="mini-btn is-on">Live</button>
+            </div>
+            <div class="sb-player-row sub">
+              <span id="sb-replay-label" class="domain-label tabular">Live</span>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                <button type="button" class="mini-btn is-on" data-sb-gview="hive">Hive 蜂巢</button>
+                <button type="button" class="mini-btn" data-sb-gview="mentions">Mentions 通信</button>
+                <label class="check-row" style="font-size:11px;"><input type="checkbox" id="sb-hide-inactive" /><span>隐藏收工</span></label>
+                <label class="check-row" style="font-size:11px;"><input type="checkbox" id="sb-expand-all" /><span>展开 @all/系统</span></label>
+              </div>
+            </div>
+          </div>
+          <div id="sb-hive-view" class="sb-hive-view"></div>
+          <div id="sb-mentions-wrap" class="sb-mentions-wrap" hidden>
+            <svg id="sb-graph-svg" class="sb-graph-svg" viewBox="0 0 680 330"></svg>
+          </div>
+          <div id="sb-replay-caption" class="dlg-meta" hidden style="margin-top:8px;"></div>
+        </div>
+
+        <div class="sb-pane" data-sb-pane="board" hidden>
+          <div class="sb-board-filters">
+            <input id="sb-search" type="search" placeholder="搜索 #seq 消息板…" aria-label="搜索消息板" />
+            <select id="sb-filter-from" aria-label="按发言人筛选"></select>
+            <select id="sb-filter-to" aria-label="按 @提及对象筛选"></select>
+          </div>
+          <div id="sb-board-list" class="sb-board-list"></div>
+        </div>
+
+        <div class="sb-pane" data-sb-pane="members" hidden>
+          <div id="sb-members-list" class="insp-list"></div>
+        </div>
+      </div>
+    </dialog>
+
+    <!-- Dialog: Detailed Overview & Quota Observatory -->
+    <dialog id="dlg-overview" closedby="any" class="modal-dlg wide-dlg">
+      <div class="dlg-form">
+        <div class="dlg-head">
+          <div>
+            <div class="inspector-kicker">OBSERVATORY & QUOTA LEDGER</div>
+            <h3>全景概览与额度消耗观测站</h3>
+          </div>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <button type="button" id="btn-refresh-quota" class="bar-btn bar-primary">刷新实时水位</button>
+            <button type="button" class="icon-btn" data-close-dlg="dlg-overview" aria-label="关闭">×</button>
+          </div>
+        </div>
+        <div id="overview-body" class="overview-body"></div>
+      </div>
+    </dialog>
+
+    <!-- Dialog: Native-Model Swarm Steward Agent -->
+    <dialog id="dlg-steward" closedby="any" class="modal-dlg wide-dlg">
+      <form method="dialog" id="form-steward" class="dlg-form">
+        <div class="dlg-head">
+          <div>
+            <div class="inspector-kicker">AUTONOMOUS NATIVE SWARM STEWARD</div>
+            <h3>原生模型蜂群管家（自动整理与管理）</h3>
+          </div>
+          <button type="button" class="icon-btn" data-close-dlg="dlg-steward" aria-label="关闭">×</button>
+        </div>
+
+        <div class="steward-grid">
+          <button type="button" class="steward-task-card is-active" data-steward-task="auto_wire">
+            <strong>自动织网与孤岛连线</strong>
+            <span>扫描低连通节点，使用原生模型挖掘真实引用并自动创建 A2A 连线。</span>
+          </button>
+          <button type="button" class="steward-task-card" data-steward-task="organize_zones">
+            <strong>星域归位与 S1–S4 分层</strong>
+            <span>核查未归属与未规范命名对话，自动归入正确星域与战略分层。</span>
+          </button>
+          <button type="button" class="steward-task-card" data-steward-task="quota_audit">
+            <strong>额度大户巡检报告</strong>
+            <span>剖析高消耗/大体积对话，输出保留或无损归档减噪建议（零删除）。</span>
+          </button>
+        </div>
+
+        <div class="field-row">
+          <label class="field">
+            <span>调用 Antigravity 原生模型</span>
+            <select id="steward-model-select">
+              <option value="flash">Flash（均衡推荐）</option>
+              <option value="flash_lite">Flash Lite（极省额度）</option>
+              <option value="pro">Pro（深度推理）</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>作用范围星域</span>
+            <select id="steward-zone-select"></select>
+          </label>
+        </div>
+
+        <label class="field">
+          <span>补充/自定义管家指令（可选）</span>
+          <textarea id="steward-custom-input" rows="2" placeholder="留空则执行上方预设任务；填写则切换为自定义治理指令…"></textarea>
+        </label>
+
+        <div class="safe-note">安全红线：蜂群管家仅调用 <code>canvas_graph_read</code> / <code>canvas_a2a_dispatch</code>（零删除、未经确认不批量归档）。</div>
+
+        <div class="dlg-foot">
+          <button type="button" id="btn-steward-preview" class="bar-btn">预览任务 Prompt</button>
+          <button type="submit" id="btn-steward-launch" class="bar-btn bar-accent">启动原生蜂群管家</button>
+        </div>
+
+        <div id="steward-runs-wrap" class="insp-section" style="margin-top:4px;">
+          <h4 class="insp-sec-title">最近管家运行记录</h4>
+          <div id="steward-runs-list" class="insp-list"></div>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- Dialog: Spotlight Command Palette (Ctrl+K) -->
+    <dialog id="dlg-cmd" closedby="any" class="modal-dlg cmd-dlg">
+      <div class="cmd-shell">
+        <div class="cmd-input-row">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="11" cy="11" r="7"></circle>
+            <path d="M20 20l-3.5-3.5" stroke-linecap="round"></path>
+          </svg>
+          <input id="cmd-input" type="search" placeholder="快速飞往项目星域、对话节点、观测站或蜂群管家…" autocomplete="off" />
+          <button type="button" class="kbd-badge" data-close-dlg="dlg-cmd">ESC</button>
+        </div>
+        <div id="cmd-results" class="cmd-results" role="listbox" aria-label="搜索结果"></div>
+        <div class="cmd-foot">
+          <span>↑↓ 选择</span>
+          <span>Enter 飞往</span>
+          <span>双击节点直达对话</span>
+          <span>F 适配全图</span>
+        </div>
+      </div>
+    </dialog>
+
+    <!-- Dialog: Create/Edit Reference Edge -->
+    <dialog id="dlg-edge" closedby="any" class="modal-dlg">
+      <form method="dialog" id="form-edge" class="dlg-form">
+        <div class="dlg-head">
+          <h3>创建跨对话引用连线</h3>
+          <button type="button" class="icon-btn" data-close-dlg="dlg-edge" aria-label="关闭">×</button>
+        </div>
+        <div id="dlg-edge-endpoints" class="dlg-meta"></div>
+        <label class="field">
+          <span>关系类型</span>
+          <select id="edge-type-select">
+            <option value="feeds_context">上下文引用（feeds_context）</option>
+            <option value="spawns">派生产出（spawns）</option>
+            <option value="depends_on">前置依赖（depends_on）</option>
+            <option value="a2a_route">蜂群路由（a2a_route）</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>连线说明（可选）</span>
+          <input id="edge-label-input" type="text" maxlength="60" placeholder="例如：复用 auth 方案 / 继承分镜设定" />
+        </label>
+        <div class="dlg-foot">
+          <button type="button" class="bar-btn bar-ghost" data-close-dlg="dlg-edge">取消</button>
+          <button type="submit" id="btn-edge-save" class="bar-btn bar-primary">保存连线</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- Dialog: Symmetric New Task / Session Workbench (1:1 Mapped to Antigravity CreateConversation) -->
+    <dialog id="dlg-spawn" closedby="any" class="modal-dlg wide-dlg">
+      <form method="dialog" id="form-spawn" class="dlg-form">
+        <div class="dlg-head">
+          <div>
+            <div class="inspector-kicker">NEW SESSION · SPATIAL MAPPING</div>
+            <h3>新建任务 / 对话 Session</h3>
+          </div>
+          <button type="button" class="icon-btn" data-close-dlg="dlg-spawn" aria-label="关闭">×</button>
+        </div>
+
+        <div class="spawn-mode-tabs" role="tablist" aria-label="创建模式">
+          <button type="button" class="seg-btn is-active" role="tab" aria-selected="true" data-spawn-mode="task">立即派发任务</button>
+          <button type="button" class="seg-btn" role="tab" aria-selected="false" data-spawn-mode="blank">空白空闲对话 · 0 Token</button>
+        </div>
+
+        <div id="spawn-placement-pill" class="spawn-placement-pill tabular">落点：自动排布</div>
+        <div id="dlg-spawn-sources" class="dlg-meta"></div>
+
+        <label class="field">
+          <span>会话标题（可选，留空由模型或任务自动命名）</span>
+          <input id="spawn-title-input" type="text" maxlength="100" placeholder="例如：优化登录模块缓存 / 整理调研笔记" />
+        </label>
+
+        <div class="field-row field-row-4">
+          <label class="field">
+            <span>所属项目星域</span>
+            <select id="spawn-project-select"></select>
+          </label>
+          <label class="field">
+            <span>模型档位</span>
+            <select id="spawn-model-select">
+              <option value="flash">Flash（均衡推荐）</option>
+              <option value="pro">Pro（深度推理）</option>
+              <option value="flash_lite">Flash Lite（极省额度）</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>战略分层</span>
+            <select id="spawn-tier-select">
+              <option value="S1">S1 主线</option>
+              <option value="S2">S2 基建</option>
+              <option value="S3">S3 原型</option>
+              <option value="S4">S4 归档</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>业务域</span>
+            <select id="spawn-domain-select"></select>
+          </label>
+        </div>
+
+        <div id="spawn-presets-wrap" class="preset-chips" aria-label="快捷指令模板">
+          <button type="button" class="preset-chip" data-preset="/plan ">/plan 深度规划</button>
+          <button type="button" class="preset-chip" data-preset="/swarm ">/swarm 蜂群协同</button>
+          <button type="button" class="preset-chip" data-preset="/goal ">/goal 长程闭环</button>
+          <button type="button" class="preset-chip" data-preset="请排查以下问题并给出代码审查建议：">排查审查</button>
+          <button type="button" class="preset-chip" data-preset="请梳理并沉淀为结构化 Markdown 文档：">文档沉淀</button>
+        </div>
+
+        <label class="field" id="spawn-prompt-wrap">
+          <span id="spawn-prompt-label">首条任务指令（支持 Ctrl+Enter 快速创建）</span>
+          <textarea id="spawn-prompt-input" rows="4" placeholder="描述希望在画布中启动的新任务…（切换到「空白空闲对话」可免填指令，0 Token 预建节点）"></textarea>
+        </label>
+
+        <div class="spawn-checks">
+          <label class="check-row">
+            <input type="checkbox" id="spawn-pinned-chk" />
+            <span>创建后置顶（Pinned）</span>
+          </label>
+          <label class="check-row">
+            <input type="checkbox" id="spawn-open-after-chk" checked />
+            <span>创建后定位并打开右侧对话面板</span>
+          </label>
+        </div>
+
+        <div class="dlg-foot">
+          <span class="dlg-kbd-hint">Ctrl+Enter 快速创建</span>
+          <button type="button" class="bar-btn bar-ghost" data-close-dlg="dlg-spawn">取消</button>
+          <button type="submit" id="btn-spawn-submit" class="bar-btn bar-accent">立即创建并派发</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- Dialog: Excalidraw Keyboard Shortcuts Cheat Sheet -->
+    <dialog id="dlg-shortcuts" closedby="any" class="modal-dlg wide-dlg">
+      <div class="dlg-form">
+        <div class="dlg-head">
+          <div>
+            <div class="inspector-kicker">KEYBOARD SHORTCUTS</div>
+            <h3>画布快捷键速查表</h3>
+          </div>
+          <button type="button" class="icon-btn" data-close-dlg="dlg-shortcuts" aria-label="关闭">×</button>
+        </div>
+        <div class="shortcut-grid">
+          <div class="insp-section">
+            <h4 class="insp-sec-title">Excalidraw 工具切换</h4>
+            <div class="shortcut-list">
+              <div class="shortcut-row"><span>抓手漫游</span><kbd>1 / H</kbd></div>
+              <div class="shortcut-row"><span>选择与移动</span><kbd>2 / V</kbd></div>
+              <div class="shortcut-row"><span>框选多选</span><kbd>3 / B</kbd></div>
+              <div class="shortcut-row"><span>新建对话印章</span><kbd>4 / N</kbd></div>
+              <div class="shortcut-row"><span>A2A 引用连线</span><kbd>5 / C</kbd></div>
+              <div class="shortcut-row"><span>空间便签</span><kbd>6 / T</kbd></div>
+              <div class="shortcut-row"><span>锁定当前工具</span><kbd>Q</kbd></div>
+            </div>
+          </div>
+          <div class="insp-section">
+            <h4 class="insp-sec-title">画布交互与编辑</h4>
+            <div class="shortcut-list">
+              <div class="shortcut-row"><span>在点击处新建对话</span><kbd>双击空白</kbd></div>
+              <div class="shortcut-row"><span>直达原生对话流</span><kbd>双击节点</kbd></div>
+              <div class="shortcut-row"><span>上下文动作菜单</span><kbd>右键画布</kbd></div>
+              <div class="shortcut-row"><span>临时抓手拖拽</span><kbd>Space</kbd></div>
+              <div class="shortcut-row"><span>全局快速搜索</span><kbd>Ctrl+K</kbd></div>
+              <div class="shortcut-row"><span>撤销 / 重做移动</span><kbd>Ctrl+Z / Y</kbd></div>
+              <div class="shortcut-row"><span>适配全图</span><kbd>F / 0</kbd></div>
+              <div class="shortcut-row"><span>打开快捷键表</span><kbd>?</kbd></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </dialog>
+
+    <!-- Context Menu (Right-click) -->
+    <div id="ctx-menu" class="ctx-menu" role="menu" hidden></div>
+
+    <!-- Dialog: Lossless Sidebar Hide / Restore -->
+    <dialog id="dlg-sidebar" closedby="any" class="modal-dlg">
+      <form method="dialog" id="form-sidebar" class="dlg-form">
+        <div class="dlg-head">
+          <h3 id="dlg-sidebar-title">左侧列表无损收纳</h3>
+          <button type="button" class="icon-btn" data-close-dlg="dlg-sidebar" aria-label="关闭">×</button>
+        </div>
+        <div id="dlg-sidebar-body" class="dlg-meta"></div>
+        <label id="sidebar-keep-pinned-wrap" class="check-row">
+          <input type="checkbox" id="chk-keep-pinned" checked />
+          <span>保留已置顶（pinned）对话在左侧可见</span>
+        </label>
+        <div class="safe-note">零删除保证：仅调用官方 <code>archived</code> 标记并双重写入回滚快照，画布中全量节点依然实时可见，可随时一键还原。</div>
+        <div class="dlg-foot">
+          <button type="button" class="bar-btn bar-ghost" data-close-dlg="dlg-sidebar">取消</button>
+          <button type="button" id="btn-sidebar-restore" class="bar-btn" hidden>一键还原左侧列表</button>
+          <button type="submit" id="btn-sidebar-confirm" class="bar-btn bar-primary">确认执行收纳</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- Dialog: Clipboard Fallback -->
+    <dialog id="dlg-copy" closedby="any" class="modal-dlg">
+      <div class="dlg-form">
+        <div class="dlg-head">
+          <h3 id="dlg-copy-title">复制内容</h3>
+          <button type="button" class="icon-btn" data-close-dlg="dlg-copy" aria-label="关闭">×</button>
+        </div>
+        <textarea id="dlg-copy-text" rows="8" readonly></textarea>
+        <div class="dlg-foot">
+          <button type="button" class="bar-btn bar-primary" data-close-dlg="dlg-copy">完成</button>
+        </div>
+      </div>
+    </dialog>
+  </div>
+
+  <script>/*__INLINE_JS__*/</script>
+</body>
+</html>

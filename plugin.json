@@ -1,0 +1,12 @@
+{
+  "name": "antigravity-swarm-canvas",
+  "displayName": "A2A 蜂群画布",
+  "description": "参考 DSH Go 与蜂群 A2A 架构的空间画布工作台：以项目为星域、对话为可拖拽智能体节点，支持端口拉线跨对话引用、原生上下文注入、蜂群孵化新对话与一键无损收纳/还原左侧列表。",
+  "version": "1.0.0",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "打开 A2A 蜂群画布总览我的全部项目和对话",
+    "在蜂群画布里检索与 NotebookLM 相关的关联对话",
+    "预览一键无损隐藏左侧原生列表的影响范围"
+  ]
+}

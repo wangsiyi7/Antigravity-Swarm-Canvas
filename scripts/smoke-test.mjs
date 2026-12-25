@@ -1,0 +1,295 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { spawn, execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { computeLayout, checkLayoutOverlaps } from '../web/layout.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const rootDir = path.resolve(__dirname, '..');
+const targetServer = process.argv[2] ? path.resolve(process.argv[2]) : path.join(rootDir, 'server', 'index.mjs');
+const tempDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'swarm-canvas-smoke-'));
+
+function assert(cond, msg) {
+  if (!cond) throw new Error(`ASSERTION FAILED: ${msg}`);
+}
+
+async function run() {
+  const child = spawn(process.execPath, [targetServer, `--data-dir=${tempDataDir}`], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+    env: { ...process.env },
+  });
+  let stderrBuf = '';
+  child.stderr.on('data', (c) => { stderrBuf += c.toString('utf8'); });
+
+  let stdoutBuf = '';
+  const pending = new Map();
+  child.stdout.on('data', (chunk) => {
+    stdoutBuf += chunk.toString('utf8');
+    let idx;
+    while ((idx = stdoutBuf.indexOf('\n')) !== -1) {
+      const line = stdoutBuf.slice(0, idx).trim();
+      stdoutBuf = stdoutBuf.slice(idx + 1);
+      if (!line) continue;
+      const msg = JSON.parse(line);
+      if (msg.id !== undefined && pending.has(msg.id)) {
+        const { resolve, reject } = pending.get(msg.id);
+        pending.delete(msg.id);
+        if (msg.error) reject(new Error(JSON.stringify(msg.error)));
+        else resolve(msg.result);
+      }
+    }
+  });
+
+  let nextId = 1;
+  const rpc = (method, params = {}) => new Promise((resolve, reject) => {
+    const id = nextId++;
+    const timer = setTimeout(() => { pending.delete(id); reject(new Error(`timeout: ${method}`)); }, 30000);
+    pending.set(id, {
+      resolve: (v) => { clearTimeout(timer); resolve(v); },
+      reject: (e) => { clearTimeout(timer); reject(e); },
+    });
+    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+  });
+
+  try {
+    console.log('[TEST] server:', targetServer);
+    await rpc('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'smoke', version: '1.0.0' } });
+    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} })}\n`);
+
+    const toolsRes = await rpc('tools/list', {});
+    const tools = toolsRes.tools || [];
+    const names = tools.map((t) => t.name);
+    const modelVisible = tools.filter((t) => {
+      const vis = t._meta?.ui?.visibility;
+      return !Array.isArray(vis) || vis.length === 0 || vis.includes('model');
+    });
+    for (const req of [
+      'open_swarm_canvas',
+      'canvas_graph_read',
+      'canvas_a2a_dispatch',
+      'app_get_graph',
+      'app_get_node_detail',
+      'app_save_layout',
+      'app_manage_edge',
+      'app_reassign_zone',
+      'app_a2a_action',
+    ]) {
+      assert(names.includes(req), `missing tool: ${req}`);
+    }
+    assert(modelVisible.length === 3, `expected 3 model-visible tools, got ${modelVisible.length}: ${modelVisible.map((t) => t.name).join(', ')}`);
+    console.log('[OK] tools/list: total=%d, modelVisible=%d (%s)', tools.length, modelVisible.length, modelVisible.map((t) => t.name).join(', '));
+
+    const resRead = await rpc('resources/read', { uri: 'ui://swarm-canvas/app.html' });
+    const item = resRead.contents?.[0];
+    assert(item?.mimeType === 'text/html;profile=mcp-app', `bad MIME: ${item?.mimeType}`);
+    const htmlBytes = Buffer.byteLength(item.text, 'utf8');
+    assert(htmlBytes > 10000 && htmlBytes < 600 * 1024, `app.html bad size: ${htmlBytes}`);
+    assert(!item.text.includes('/*__INLINE_JS__*/') && !item.text.includes('/*__INLINE_CSS__*/'), 'unreplaced bundle markers');
+    for (const reqId of ['tool-dock', 'marquee-box', 'guides-layer', 'dlg-cmd', 'swarm-pulse-btn', 'starfield-canvas', 'dlg-overview', 'dlg-steward', 'exec-hud', 'sky-popover', 'dlg-swarm-board', 'replay-bar', 'btn-native-swarms', 'sb-graph-svg', 'chk-follow-light', 'btn-new-session', 'ctx-menu', 'notes-layer', 'dlg-shortcuts', 'btn-redo', 'btn-tool-lock']) {
+      assert(item.text.includes(`id="${reqId}"`), `missing UI component id="${reqId}"`);
+    }
+    assert(item.text.includes('data-tool="hand"') && item.text.includes('data-tool="create"') && item.text.includes('data-tool="note"') && item.text.includes('data-spawn-mode="blank"'), 'missing v4.0 Excalidraw tools / blank session UI');
+    assert(item.text.includes('data-sky="nebulapkm_void"') && item.text.includes('data-intensity="cinematic"') && item.text.includes('data-galaxy="spiral"') && item.text.includes('data-galaxy="horizon"'), 'missing v3.2 nebulapkm_void / galaxyMode UI');
+    console.log('[OK] resources/read: %s (%d bytes, all v4.0 UI ids verified)', item.mimeType, htmlBytes);
+
+    const t0 = Date.now();
+    const gRes = await rpc('tools/call', { name: 'canvas_graph_read', arguments: { action: 'full_graph' } });
+    const elapsed = Date.now() - t0;
+    const g = gRes.structuredContent;
+    const graphBytes = Buffer.byteLength(JSON.stringify(g), 'utf8');
+    assert(g.nodes?.length >= 1, `expected >= 1 node, got ${g.nodes?.length}`);
+    assert(g.zones?.length >= 1, `expected >= 1 zone, got ${g.zones?.length}`);
+    assert(g.stats.autoEdgeCount > 0, `expected autoEdgeCount > 0, got ${g.stats.autoEdgeCount}`);
+    assert(g.quotaOverview && Array.isArray(g.quotaOverview.topCostNodes), 'missing quotaOverview');
+    assert(Array.isArray(g.nativeSwarms), 'missing nativeSwarms array');
+    assert(typeof g.nodes[0].costScore === 'number' && g.nodes[0].costTier && g.nodes[0].execSpace, 'missing node cost/execSpace fields');
+    assert(graphBytes < 512 * 1024, `graph payload too large: ${graphBytes} bytes`);
+    console.log('[OK] full_graph (%dms, %d bytes, source=%s, diskMB=%s, nativeSwarms=%d): %s', elapsed, graphBytes, g.dataSource, g.stats.totalDiskMB, g.nativeSwarms.length, JSON.stringify(g.stats));
+
+    if (g.nativeSwarms.length > 0) {
+      const swId = g.nativeSwarms[0].swarmId;
+      const swRes = await rpc('tools/call', { name: 'app_get_swarm_detail', arguments: { swarmId: swId } });
+      const sw = swRes.structuredContent;
+      assert(sw?.ok === true && sw.members?.length >= 2 && Array.isArray(sw.posts) && Array.isArray(sw.mentionEdges), 'app_get_swarm_detail failed');
+      console.log('[OK] app_get_swarm_detail (%s): title="%s", members=%d, posts=%d, mentionEdges=%d', swId.slice(0, 8), sw.title, sw.members.length, sw.posts.length, sw.mentionEdges.length);
+    }
+
+    // Node detail check
+    const sampleNode = g.nodes.find((n) => n.childCount > 0) || g.nodes[0];
+    const dRes = await rpc('tools/call', { name: 'app_get_node_detail', arguments: { conversationId: sampleNode.id } });
+    assert(dRes.structuredContent?.ok === true, 'app_get_node_detail failed');
+    assert(dRes.structuredContent.agentCard?.id === sampleNode.id, 'detail id mismatch');
+    console.log('[OK] app_get_node_detail (%s): excerpts=%d, artifacts=%d, children=%d', sampleNode.shortId, dRes.structuredContent.excerpts.length, dRes.structuredContent.artifacts.length, dRes.structuredContent.children.length);
+
+    // Context bundle check
+    const bRes = await rpc('tools/call', { name: 'canvas_graph_read', arguments: { action: 'context_bundle', nodeIds: [g.nodes[0].id, g.nodes[1].id] } });
+    assert(bRes.structuredContent?.ok === true && bRes.structuredContent.markdown.length > 100, 'context_bundle failed');
+    console.log('[OK] context_bundle: count=%d, chars=%d', bRes.structuredContent.count, bRes.structuredContent.markdown.length);
+
+    // Edge CRUD check
+    const eCreate = await rpc('tools/call', { name: 'app_manage_edge', arguments: { action: 'upsert', source: g.nodes[0].id, target: g.nodes[1].id, type: 'feeds_context', label: 'smoke-test' } });
+    assert(eCreate.structuredContent?.ok === true, 'edge upsert failed');
+    const edgeId = eCreate.structuredContent.edge.id;
+    const g2 = (await rpc('tools/call', { name: 'app_get_graph', arguments: {} })).structuredContent;
+    assert(g2.edges.some((e) => e.id === edgeId), 'created edge missing after reload');
+    const eDel = await rpc('tools/call', { name: 'app_manage_edge', arguments: { action: 'delete', edgeId, origin: 'manual' } });
+    assert(eDel.structuredContent?.ok === true, 'edge delete failed');
+    console.log('[OK] app_manage_edge (upsert/reload/delete) passed');
+
+    // v3.1 Zero-Overlap verification across all 6 layout modes + adversarial pileup stress test
+    const layoutModes = ['project_zones', 'hive_cells', 'mentions_graph', 'exec_space', 'tier_lanes', 'domain_zones'];
+    for (const mode of layoutModes) {
+      const laid = computeLayout({
+        nodes: g.nodes,
+        edges: g.edges,
+        zones: g.zones,
+        domains: g.domains,
+        tiers: g.tiers,
+        mode,
+        savedNodePositions: {},
+        savedZonePositions: {},
+        collapsedZones: {},
+      });
+      const ov = checkLayoutOverlaps(laid.nodePos, laid.zoneBoxes);
+      assert(ov.nodeOverlaps === 0 && ov.zoneOverlaps === 0, `overlap in mode=${mode}: nodes=${ov.nodeOverlaps} (${JSON.stringify(ov.sampleNodePairs)}), zones=${ov.zoneOverlaps} (${JSON.stringify(ov.sampleZonePairs)})`);
+    }
+    // Stress test: deliberately stack stale savedZonePositions & savedNodePositions at (60, 60)
+    const badZones = {};
+    for (const z of g.zones.slice(0, 6)) badZones[z.id] = { x: 60, y: 60 };
+    const badNodes = {};
+    for (const n of g.nodes.slice(0, 12)) badNodes[n.id] = { x: 80, y: 110 };
+    const stress = computeLayout({
+      nodes: g.nodes,
+      edges: g.edges,
+      zones: g.zones,
+      domains: g.domains,
+      tiers: g.tiers,
+      mode: 'project_zones',
+      savedNodePositions: badNodes,
+      savedZonePositions: badZones,
+      collapsedZones: {},
+    });
+    const stressOv = checkLayoutOverlaps(stress.nodePos, stress.zoneBoxes);
+    assert(stressOv.nodeOverlaps === 0 && stressOv.zoneOverlaps === 0, `stress overlap failed: nodes=${stressOv.nodeOverlaps}, zones=${stressOv.zoneOverlaps}`);
+    console.log('[OK] zero-overlap verified across all 6 modes + stacked-saved stress test (0 node / 0 zone overlaps)');
+
+    // Layout & sky skin save check
+    const lSave = await rpc('tools/call', {
+      name: 'app_save_layout',
+      arguments: {
+        layoutMode: 'exec_space',
+        skySkin: 'nebulapkm_void',
+        skyFlow: 'meteor',
+        starIntensity: 'cinematic',
+        galaxyMode: 'horizon',
+        followHostLight: true,
+        heatmapMode: true,
+        nodePositions: { [g.nodes[0].id]: { x: 320, y: 240 } },
+      },
+    });
+    assert(lSave.structuredContent?.ok === true, 'app_save_layout failed');
+    const g3 = (await rpc('tools/call', { name: 'app_get_graph', arguments: {} })).structuredContent;
+    assert(
+      g3.layout.mode === 'exec_space'
+      && g3.layout.skySkin === 'nebulapkm_void'
+      && g3.layout.skyFlow === 'meteor'
+      && g3.layout.starIntensity === 'cinematic'
+      && g3.layout.galaxyMode === 'horizon'
+      && g3.layout.followHostLight === true
+      && g3.layout.heatmapMode === true
+      && g3.layout.nodePositions[g.nodes[0].id]?.x === 320,
+      'layout/sky persistence mismatch'
+    );
+    console.log('[OK] app_save_layout (exec_space + nebulapkm_void + horizon + cinematic + followHostLight + meteor + heatmap) persistence passed');
+
+    // Verify hive_cells and mentions_graph modes persist
+    const mSave = await rpc('tools/call', { name: 'app_save_layout', arguments: { layoutMode: 'hive_cells' } });
+    assert(mSave.structuredContent?.ok === true && mSave.structuredContent.layout.mode === 'hive_cells', 'hive_cells persist failed');
+    const mSave2 = await rpc('tools/call', { name: 'app_save_layout', arguments: { layoutMode: 'mentions_graph' } });
+    assert(mSave2.structuredContent?.ok === true && mSave2.structuredContent.layout.mode === 'mentions_graph', 'mentions_graph persist failed');
+    console.log('[OK] hive_cells & mentions_graph layout modes persistence passed');
+
+    // Sticky notes CRUD persistence check (Excalidraw annotations)
+    const nAdd = await rpc('tools/call', {
+      name: 'app_save_layout',
+      arguments: { upsertNote: { x: 420, y: 260, text: 'Excalidraw 便签测试', color: 'amber' } },
+    });
+    const noteId = nAdd.structuredContent?.note?.id;
+    assert(nAdd.structuredContent?.ok === true && noteId, 'upsertNote failed');
+    const gNote = (await rpc('tools/call', { name: 'app_get_graph', arguments: {} })).structuredContent;
+    assert((gNote.stickyNotes || []).some((n) => n.id === noteId && n.text === 'Excalidraw 便签测试'), 'stickyNote missing after reload');
+    const nDel = await rpc('tools/call', { name: 'app_save_layout', arguments: { deleteNoteId: noteId } });
+    assert(nDel.structuredContent?.ok === true, 'deleteNoteId failed');
+    const gNote2 = (await rpc('tools/call', { name: 'app_get_graph', arguments: {} })).structuredContent;
+    assert(!(gNote2.stickyNotes || []).some((n) => n.id === noteId), 'stickyNote not deleted');
+    console.log('[OK] stickyNotes CRUD persistence passed');
+
+    // Symmetric New Session dryRun checks (blank 0-token & task dispatch, zero real mutations)
+    const spBlank = await rpc('tools/call', {
+      name: 'app_a2a_action',
+      arguments: {
+        action: 'spawn_from_nodes',
+        allowBlank: true,
+        prompt: '',
+        title: '空白测试',
+        projectId: g.zones[0]?.id || 'outside-of-project',
+        model: 'flash',
+        tier: 'S1',
+        domain: '知识飞轮',
+        pinned: true,
+        position: { x: 500, y: 300 },
+        dryRun: true,
+      },
+    });
+    const sb = spBlank.structuredContent;
+    assert(sb?.ok === true && sb.dryRun === true && sb.blank === true && sb.requestPreview?.hasPrompt === false && sb.position?.x === 500, 'blank session dryRun failed');
+    const spTask = await rpc('tools/call', {
+      name: 'app_a2a_action',
+      arguments: { action: 'spawn_from_nodes', prompt: '测试任务指令', model: 'flash', dryRun: true },
+    });
+    assert(spTask.structuredContent?.ok === true && spTask.structuredContent.blank === false && spTask.structuredContent.requestPreview?.hasPrompt === true, 'task session dryRun failed');
+    console.log('[OK] symmetric new session dryRun (blank 0-token + task dispatch) passed');
+
+    // Swarm Steward dryRun check (0 LLM tokens, 0 real conversations created)
+    const stRes = await rpc('tools/call', { name: 'app_a2a_action', arguments: { action: 'dispatch_steward', taskType: 'auto_wire', model: 'flash', dryRun: true } });
+    assert(stRes.structuredContent?.ok === true && stRes.structuredContent.dryRun === true && stRes.structuredContent.promptPreview?.length > 40, 'dispatch_steward dryRun failed');
+    console.log('[OK] dispatch_steward dryRun: task=%s, model=%s, targets=%d', stRes.structuredContent.taskType, stRes.structuredContent.model, stRes.structuredContent.targetNodeCount);
+
+    // Zone reassign check
+    const zTarget = g.zones.find((z) => z.id !== g.nodes[0].zoneId)?.id;
+    assert(zTarget, 'need a second zone');
+    const zRes = await rpc('tools/call', { name: 'app_reassign_zone', arguments: { conversationId: g.nodes[0].id, zoneId: zTarget } });
+    assert(zRes.structuredContent?.ok === true, 'app_reassign_zone failed');
+    const g4 = (await rpc('tools/call', { name: 'app_get_graph', arguments: {} })).structuredContent;
+    assert(g4.nodes.find((n) => n.id === g.nodes[0].id)?.zoneId === zTarget, 'zone override not persisted');
+    console.log('[OK] app_reassign_zone persistence passed');
+
+    // Verify bridgeScriptPath exists and test ls-bridge.mjs directly (with official LS env vars)
+    assert(typeof g.bridgeScriptPath === 'string' && fs.existsSync(g.bridgeScriptPath), `missing bridgeScriptPath: ${g.bridgeScriptPath}`);
+    const runBridge = (args) => JSON.parse(execFileSync(process.execPath, [g.bridgeScriptPath, `--data-dir=${tempDataDir}`, ...args], { encoding: 'utf8' }));
+    const brStatus = runBridge(['status']);
+    assert(brStatus.ok === true && brStatus.lsAvailable === true, `ls-bridge status failed: ${JSON.stringify(brStatus)}`);
+    const brHide = runBridge(['hide-sidebar', '--keep-pinned', '--dry-run']);
+    assert(brHide.ok === true && brHide.dryRun === true, `ls-bridge hide-sidebar dryRun failed: ${JSON.stringify(brHide)}`);
+    const brBlank = runBridge(['create-session', '--allow-blank', '--title=桥接空白测试', '--x=300', '--y=200', '--dry-run']);
+    assert(brBlank.ok === true && brBlank.dryRun === true && brBlank.blank === true, `ls-bridge create-session dryRun failed: ${JSON.stringify(brBlank)}`);
+    console.log('[OK] ls-bridge.mjs (status, hide-sidebar dryRun, create-session blank dryRun) passed');
+
+    // Dry-run sidebar hide (NEVER mutate real sidebar in test!)
+    const hRes = await rpc('tools/call', { name: 'app_a2a_action', arguments: { action: 'hide_sidebar', keepPinned: true, dryRun: true } });
+    assert(hRes.structuredContent?.ok === true && hRes.structuredContent.dryRun === true, 'hide_sidebar dryRun failed');
+    console.log('[OK] hide_sidebar dryRun:', JSON.stringify(hRes.structuredContent));
+
+    console.log('ALL SWARM CANVAS SMOKE TESTS PASSED!');
+  } finally {
+    child.kill();
+    try { fs.rmSync(tempDataDir, { recursive: true, force: true }); } catch { /* ignore */ }
+    if (stderrBuf && !stderrBuf.includes('ExperimentalWarning')) console.error('STDERR:', stderrBuf.trim());
+  }
+}
+
+run().catch((err) => {
+  console.error('SMOKE TEST FAILED:', err);
+  process.exit(1);
+});
