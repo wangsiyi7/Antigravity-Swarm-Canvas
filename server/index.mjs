@@ -17,6 +17,12 @@ import {
   restoreSidebarConversations,
 } from './graph-engine.mjs';
 import { getNativeSwarmDetail } from './swarm-reader.mjs';
+import {
+  exportToExcalidraw,
+  startExcalidrawWatcher,
+  stopExcalidrawWatcher,
+  listExcalidrawWatchers,
+} from './excalidraw-mirror.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = path.resolve(__dirname, '..');
@@ -312,7 +318,7 @@ setToolMeta('canvas_graph_read', {
 
 server.tool(
   'canvas_a2a_dispatch',
-  '执行 A2A 蜂群画布编排动作（upsert_edge / delete_edge / move_nodes / reassign_zone / spawn_from_nodes / dispatch_steward / refresh_quota / hide_sidebar / restore_sidebar / update_node_meta）。',
+  '执行 A2A 蜂群画布编排动作（upsert_edge / delete_edge / move_nodes / reassign_zone / spawn_from_nodes / dispatch_steward / refresh_quota / hide_sidebar / restore_sidebar / update_node_meta / excalidraw_export / excalidraw_watch_start / excalidraw_watch_stop / excalidraw_status）。',
   {
     action: z.enum([
       'upsert_edge',
@@ -325,6 +331,10 @@ server.tool(
       'hide_sidebar',
       'restore_sidebar',
       'update_node_meta',
+      'excalidraw_export',
+      'excalidraw_watch_start',
+      'excalidraw_watch_stop',
+      'excalidraw_status',
     ]),
     edgeId: z.string().optional(),
     source: z.string().optional(),
@@ -352,6 +362,11 @@ server.tool(
     pinned: z.boolean().optional(),
     starred: z.boolean().optional(),
     archived: z.boolean().optional(),
+    targetDir: z.string().optional(),
+    scope: z.enum(['global', 'project', 'conversation']).optional(),
+    workspaceDir: z.string().optional(),
+    watchId: z.string().optional(),
+    alsoRawJson: z.boolean().optional(),
   },
   async (args) => {
     let res;
@@ -411,6 +426,32 @@ server.tool(
       case 'update_node_meta':
         if (!args.conversationId) res = { ok: false, error: '缺少 conversationId' };
         else res = await updateLsNodeMeta(store, args.conversationId, args);
+        break;
+      case 'excalidraw_export':
+        res = await exportToExcalidraw(store, {
+          targetDir: args.targetDir,
+          scope: args.scope || 'global',
+          conversationId: args.conversationId,
+          projectId: args.projectId || args.zoneId,
+          workspaceDir: args.workspaceDir,
+          alsoRawJson: Boolean(args.alsoRawJson),
+        });
+        break;
+      case 'excalidraw_watch_start':
+        res = await startExcalidrawWatcher(store, {
+          targetDir: args.targetDir,
+          scope: args.scope || 'global',
+          conversationId: args.conversationId,
+          projectId: args.projectId || args.zoneId,
+          workspaceDir: args.workspaceDir,
+          alsoRawJson: Boolean(args.alsoRawJson),
+        });
+        break;
+      case 'excalidraw_watch_stop':
+        res = stopExcalidrawWatcher(store, args.watchId || '');
+        break;
+      case 'excalidraw_status':
+        res = listExcalidrawWatchers(store);
         break;
     }
     return res?.ok
@@ -558,14 +599,18 @@ setToolMeta('app_reassign_zone', { ui: { visibility: ['app'] } });
 
 server.tool(
   'app_a2a_action',
-  '画布内执行跨对话引用包构建、孵化新对话、调度原生蜂群管家、刷新实时额度或无损隐藏/还原左侧列表。',
+  '画布内执行跨对话引用包构建、孵化新对话、调度原生蜂群管家、刷新实时额度、无损隐藏/还原左侧列表或 Obsidian Excalidraw 镜像导出与后台监控。',
   {
-    action: z.enum(['build_context_bundle', 'spawn_from_nodes', 'dispatch_steward', 'refresh_quota', 'hide_sidebar', 'restore_sidebar']),
+    action: z.enum([
+      'build_context_bundle', 'spawn_from_nodes', 'dispatch_steward', 'refresh_quota', 'hide_sidebar', 'restore_sidebar',
+      'excalidraw_export', 'excalidraw_watch_start', 'excalidraw_watch_stop', 'excalidraw_status',
+    ]),
     nodeIds: z.array(z.string()).optional(),
     sourceIds: z.array(z.string()).optional(),
     prompt: z.string().optional(),
     title: z.string().optional(),
     projectId: z.string().optional(),
+    conversationId: z.string().optional(),
     model: z.enum(['flash_lite', 'flash', 'pro']).optional(),
     tier: z.enum(['S1', 'S2', 'S3', 'S4']).optional(),
     domain: z.string().optional(),
@@ -577,6 +622,11 @@ server.tool(
     scopeZoneId: z.string().optional(),
     keepPinned: z.boolean().optional(),
     dryRun: z.boolean().optional(),
+    targetDir: z.string().optional(),
+    scope: z.enum(['global', 'project', 'conversation']).optional(),
+    workspaceDir: z.string().optional(),
+    watchId: z.string().optional(),
+    alsoRawJson: z.boolean().optional(),
   },
   async (args) => {
     let res;
@@ -608,6 +658,28 @@ server.tool(
       res = await refreshQuotaWatermark(store);
     } else if (args.action === 'hide_sidebar') {
       res = await hideSidebarConversations(store, { keepPinned: args.keepPinned !== false, dryRun: Boolean(args.dryRun) });
+    } else if (args.action === 'excalidraw_export') {
+      res = await exportToExcalidraw(store, {
+        targetDir: args.targetDir,
+        scope: args.scope || 'global',
+        conversationId: args.conversationId,
+        projectId: args.projectId,
+        workspaceDir: args.workspaceDir,
+        alsoRawJson: Boolean(args.alsoRawJson),
+      });
+    } else if (args.action === 'excalidraw_watch_start') {
+      res = await startExcalidrawWatcher(store, {
+        targetDir: args.targetDir,
+        scope: args.scope || 'global',
+        conversationId: args.conversationId,
+        projectId: args.projectId,
+        workspaceDir: args.workspaceDir,
+        alsoRawJson: Boolean(args.alsoRawJson),
+      });
+    } else if (args.action === 'excalidraw_watch_stop') {
+      res = stopExcalidrawWatcher(store, args.watchId || '');
+    } else if (args.action === 'excalidraw_status') {
+      res = listExcalidrawWatchers(store);
     } else {
       res = await restoreSidebarConversations(store, { dryRun: Boolean(args.dryRun) });
     }

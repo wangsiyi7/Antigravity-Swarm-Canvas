@@ -674,6 +674,10 @@ function discoverAutoEdges(nodes, sqlRes, forceRefresh = false) {
     tokenMap.set(n.id, kw);
   }
 
+  const GENERIC_STOP_KEYWORDS = new Set([
+    'antigravity', 'mcp', 'python', 'typescript', 'canvas', 'workflow',
+    'sqlite', 'docker', 'codex', 'claude-code', 'obsidian', 'a2a', 'swarm',
+  ]);
   const semanticCandidatesByNode = new Map();
   for (let i = 0; i < nodes.length; i++) {
     const a = nodes[i];
@@ -688,12 +692,13 @@ function discoverAutoEdges(nodes, sqlRes, forceRefresh = false) {
       for (const k of kwA) if (kwB.has(k)) shared.push(k);
       if (shared.length === 0) continue;
 
-      const strongShared = shared.filter((s) => !['mcp', 'codex', 'obsidian'].includes(s));
-      const score = strongShared.length * 1.6 + (shared.length - strongShared.length) * 0.6 + (a.domain === b.domain ? 0.5 : 0);
-      if (score < 2.1 && strongShared.length < 2) continue;
+      const strongShared = shared.filter((s) => !GENERIC_STOP_KEYWORDS.has(s));
+      const weakCount = shared.length - strongShared.length;
+      const score = strongShared.length * 1.8 + weakCount * 0.35 + (a.domain === b.domain ? 0.4 : 0);
+      if (strongShared.length < 2 && score < 3.2) continue;
 
       const [src, dst] = String(a.updateTime || '') <= String(b.updateTime || '') ? [a.id, b.id] : [b.id, a.id];
-      const label = shared.slice(0, 2).join(' · ');
+      const label = (strongShared.length ? strongShared : shared).slice(0, 2).join(' · ');
       for (const owner of [a.id, b.id]) {
         if (!semanticCandidatesByNode.has(owner)) semanticCandidatesByNode.set(owner, []);
         semanticCandidatesByNode.get(owner).push({ src, dst, label, score });
@@ -703,7 +708,7 @@ function discoverAutoEdges(nodes, sqlRes, forceRefresh = false) {
 
   for (const [, list] of semanticCandidatesByNode.entries()) {
     list.sort((x, y) => y.score - x.score);
-    for (const c of list.slice(0, 2)) {
+    for (const c of list.slice(0, 1)) {
       const directId1 = `a_uuid_ref_${c.src.slice(0, 8)}_${c.dst.slice(0, 8)}`;
       const directId2 = `a_uuid_ref_${c.dst.slice(0, 8)}_${c.src.slice(0, 8)}`;
       if (edgeMap.has(directId1) || edgeMap.has(directId2)) continue;
@@ -711,7 +716,10 @@ function discoverAutoEdges(nodes, sqlRes, forceRefresh = false) {
     }
   }
 
-  const edges = Array.from(edgeMap.values()).sort((x, y) => y.weight - x.weight).slice(0, 220);
+  const allAuto = Array.from(edgeMap.values()).sort((x, y) => y.weight - x.weight);
+  const structural = allAuto.filter((e) => e.type === 'parent_child' || e.type === 'uuid_ref');
+  const semantic = allAuto.filter((e) => e.type === 'semantic_ref').slice(0, 28);
+  const edges = [...structural, ...semantic].slice(0, 60);
   autoEdgeCache = { builtAt: now, nodeHash, edges };
   return edges;
 }

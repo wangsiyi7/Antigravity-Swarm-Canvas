@@ -46,6 +46,8 @@ flowchart LR
 - **Excalidraw-Inspired UX**: Top-centered numbered toolbar (`1–6`), tool lock (`Q`), Undo/Redo, right-click context menu, chain wiring, persistent 5-color sticky notes (one-click convert to conversation), and `?` shortcuts modal.
 - **Symmetric New Session Creation**: Full parity with Antigravity `CreateConversation` for both **Task Dispatch** and **0-Token Blank Sessions** with exact `(x, y)` spatial placement.
 - **Native `/swarm` Board**: 4-tab inspector with pixel-art bee sprites, Hive + Mentions `#seq` timeline replay, board filters, and member roster.
+- **Focus-Edge & GPU Fast Path (v5.0)**: Default 3-state edge toggle (`focus` → `all` → `manual`) with hover-node 1-hop reveal, tightened semantic auto-edge scoring (generic stopwords down-weighted, capped cleanly), zero per-card `backdrop-filter` blur, and automatic starfield/animation pause during pan/drag/zoom.
+- **Obsidian Excalidraw Mirror (v5.0)**: Out-of-process adaptive 4-swimlane mirror (`server/excalidraw-compiler.mjs` + `server/excalidraw-mirror.mjs`) exporting `.excalidraw.md` (plus optional raw `.excalidraw` JSON) with **non-destructive incremental merge** (preserves 100% of user hand-drawn elements & moved coordinates) and a detached `fs.watch` daemon.
 - **Lossless Sidebar Management**: Official `archived` toggle with dual rollback snapshots — zero deletions.
 - **Official-Only Host Bridge**: Gracefully falls back to `app.sendMessage(target: "new")`, `agy -p`, and auditable `server/ls-bridge.mjs` when `ANTIGRAVITY_LS_ADDRESS` is not injected into stdio MCP processes.
 

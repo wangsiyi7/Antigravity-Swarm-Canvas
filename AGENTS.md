@@ -16,6 +16,8 @@ This repository implements **Antigravity Swarm Canvas** (`antigravity-swarm-canv
 │   ├── graph-engine.mjs        # Graph builder, LS RPC / SQLite+Catalog merge, A2A & steward logic
 │   ├── ls-bridge.mjs           # Auditable CLI bridge for Agent terminals (injects LS env vars)
 │   ├── swarm-reader.mjs        # Read-only reader for native /swarm board/members/plan directories
+│   ├── excalidraw-compiler.mjs # Zero-dep 4-swimlane Obsidian Excalidraw compiler & non-destructive merger
+│   ├── excalidraw-mirror.mjs   # Detached fs.watch daemon & CLI manager (detect-vaults/export/watch)
 │   ├── config-loader.mjs       # DIY config resolver (env -> dataDir -> pluginRoot -> defaults)
 │   └── adapters/
 │       ├── types.mjs           # CanonicalSession / CanonicalMessage schema

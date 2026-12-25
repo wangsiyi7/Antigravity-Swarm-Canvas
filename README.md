@@ -49,6 +49,8 @@ flowchart LR
 | **对称新建 Session** | 与 Antigravity 原生 `CreateConversation` 1:1 对称，支持**立即派发任务**与**0 Token 空白空闲对话**双模式，支持双击空白、星域 `+`、`4` 印章、快捷键 `N` 精确落点创建。 |
 | **原生 Swarm 看板** | 内置 4-Tab 看板（Overview / Hive+Mentions 双图 `#seq` 回放 / Board 留言板 / Members 名册）与像素风蜂精灵动效。 |
 | **额度观测与安全收纳** | 基于物理步数、体积与子代理的 `costScore` 估算 + `/usage` 水位读取；左侧原生列表支持**一键无损归档收纳与双写快照还原**（零删除）。 |
+| **聚焦边 & 流畅引擎 (v5.0)** | 默认**聚焦边**三态切换（`聚焦边` → `全量边` → `仅手动`）+ 悬停揭示一跳关联；收紧通用词权重降低边噪音；移除卡片级 `backdrop-filter` 并在拖拽/缩放时暂停星空与动画，彻底消除卡顿。 |
+| **Obsidian Excalidraw 镜像 (v5.0)** | 独立进程编译 4 泳道（对话流程 / 实时进度 / 代码架构 / 变更流）`.excalidraw.md`（可选原始 `.excalidraw` JSON）；**无损增量合并** 100% 保留手绘元素与拖拽坐标，支持 `fs.watch` 后台守护与 `SIGTERM` 优雅退出。 |
 | **官方合规双通道桥接** | stdio MCP 子进程无 `ANTIGRAVITY_LS_ADDRESS` 时，自动通过官方 `app.sendMessage(target: "new")`、`agy -p` 与审计级 `server/ls-bridge.mjs` 完成联动，绝不探测宿主进程。 |
 
 ---

@@ -761,8 +761,10 @@ export function createStarfield(canvas) {
     }
   }
 
+  let interacting = false;
+
   function loop(now) {
-    if (document.hidden || flow === 'off' || prefersReduced()) {
+    if (document.hidden || flow === 'off' || interacting || prefersReduced()) {
       rafId = 0;
       return;
     }
@@ -781,6 +783,10 @@ export function createStarfield(canvas) {
       drawFrame(0);
       return;
     }
+    if (interacting) {
+      if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+      return;
+    }
     if (!rafId) {
       lastFrameMs = performance.now();
       rafId = requestAnimationFrame(loop);
@@ -795,6 +801,16 @@ export function createStarfield(canvas) {
   ensureLoop();
 
   return {
+    setInteracting(flag) {
+      const next = Boolean(flag);
+      if (interacting === next) return;
+      interacting = next;
+      if (interacting) {
+        if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+      } else {
+        ensureLoop();
+      }
+    },
     setSkin(next) {
       if (!SKINS[next]) return;
       skin = next;

@@ -15,7 +15,7 @@ import { createSwarmBoardController } from './swarm-board.js';
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const EDGE_SVG_OFFSET = 4000;
 const SNAP_THRESHOLD = 8;
-const MAX_AUTO_PACKETS = 18;
+const MAX_AUTO_PACKETS = 6;
 const MAX_UNDO = 25;
 
 const app = new App({ name: 'antigravity-swarm-canvas', version: '2.0.0' }, {});
@@ -40,7 +40,9 @@ const state = {
   spawnFromNoteId: '',
   spaceHeld: false,
   showArchived: false,
-  showAutoEdges: true,
+  edgeDisplayMode: 'focus', // 'focus' | 'all' | 'manual'
+  hoverNodeId: null,
+  wheelEndTimer: null,
   showFlowPackets: true,
   focusEgo: false,
   searchQuery: '',
@@ -621,7 +623,7 @@ function computeVisibleGraph() {
   });
   const visSet = new Set(nodes.map((n) => n.id));
   const edges = (g.edges || []).filter((e) => {
-    if (e.origin === 'auto' && !state.showAutoEdges) return false;
+    if (e.origin === 'auto' && state.edgeDisplayMode === 'manual') return false;
     return visSet.has(e.source) && visSet.has(e.target);
   });
   state.visibleNodes = nodes;
@@ -637,7 +639,14 @@ function computeVisibleGraph() {
 function getFocusAnchors() {
   const arr = Array.from(state.selectedIds);
   if (state.activeNodeId && !arr.includes(state.activeNodeId)) arr.push(state.activeNodeId);
+  if (state.hoverNodeId && !arr.includes(state.hoverNodeId)) arr.push(state.hoverNodeId);
   return arr;
+}
+
+function setInteracting(active) {
+  const vp = $('viewport');
+  if (vp) vp.classList.toggle('is-interacting', Boolean(active));
+  starfield?.setInteracting?.(Boolean(active));
 }
 
 function getNeighborSet(anchorIds) {
@@ -852,6 +861,7 @@ function clearEdgePool() {
 function shouldShowPacket(edge, isActive, autoPacketCount) {
   if (!state.showFlowPackets) return false;
   if (edge.origin === 'manual' || isActive) return true;
+  if (state.edgeDisplayMode === 'focus') return false;
   return autoPacketCount < MAX_AUTO_PACKETS;
 }
 
@@ -881,6 +891,7 @@ function reconcileEdgesPool(collapsedNodeIdsArg) {
     const d = bezierPath(p1.x + NODE_W, p1.y + NODE_H / 2, p2.x, p2.y + NODE_H / 2);
     const touchesFocus = hasFocus && (anchors.includes(e.source) || anchors.includes(e.target));
     const isActiveEdge = state.activeEdgeId === e.id || touchesFocus;
+    const isHiddenFocus = state.edgeDisplayMode === 'focus' && e.origin === 'auto' && !isActiveEdge;
     const isDimmed = state.focusEgo && hasFocus && !touchesFocus;
 
     let entry = state.edgePool.get(e.id);
@@ -898,9 +909,8 @@ function reconcileEdgesPool(collapsedNodeIdsArg) {
       path.setAttribute('class', 'edge-path');
       const packet = document.createElementNS(SVG_NS, 'circle');
       packet.setAttribute('class', 'edge-packet');
-      packet.setAttribute('r', e.origin === 'manual' ? '3.6' : '2.8');
+      packet.setAttribute('r', e.origin === 'manual' ? '3.4' : '2.6');
       packet.setAttribute('fill', meta.color || '#38bdf8');
-      packet.setAttribute('filter', 'url(#edge-glow)');
       const anim = document.createElementNS(SVG_NS, 'animateMotion');
       anim.setAttribute('dur', `${(e.origin === 'manual' ? 2.1 + Math.random() * 0.7 : 3.3 + Math.random() * 1.4).toFixed(2)}s`);
       anim.setAttribute('repeatCount', 'indefinite');
@@ -915,6 +925,7 @@ function reconcileEdgesPool(collapsedNodeIdsArg) {
     }
 
     entry.edge = e;
+    entry.g.style.display = isHiddenFocus ? 'none' : '';
     entry.hit.setAttribute('d', d);
     entry.glow.setAttribute('d', d);
     entry.glow.setAttribute('stroke', meta.color || '#64748b');
@@ -935,7 +946,7 @@ function reconcileEdgesPool(collapsedNodeIdsArg) {
     else if (!isActiveEdge && e.origin !== 'manual') entry.path.removeAttribute('stroke-dasharray');
     entry.path.setAttribute('marker-end', `url(#arr-${e.type})`);
 
-    const wantPacket = shouldShowPacket(e, isActiveEdge, autoPackets);
+    const wantPacket = !isHiddenFocus && shouldShowPacket(e, isActiveEdge, autoPackets);
     if (wantPacket && e.origin !== 'manual' && !isActiveEdge) autoPackets += 1;
     entry.packet.style.display = wantPacket ? '' : 'none';
     entry.packet.setAttribute('class', `edge-packet${isDimmed ? ' is-dimmed' : ''}`);
@@ -973,7 +984,10 @@ function updateEdgeHighlightClasses() {
     const meta = getEdgeMeta(e.type);
     const touchesFocus = hasFocus && (anchors.includes(e.source) || anchors.includes(e.target));
     const isActiveEdge = state.activeEdgeId === e.id || touchesFocus;
+    const isHiddenFocus = state.edgeDisplayMode === 'focus' && e.origin === 'auto' && !isActiveEdge;
     const isDimmed = state.focusEgo && hasFocus && !touchesFocus;
+    entry.g.style.display = isHiddenFocus ? 'none' : '';
+    if (isHiddenFocus) continue;
     entry.glow.setAttribute('class', `edge-glow${isActiveEdge ? ' is-active' : ''}${isDimmed ? ' is-dimmed' : ''}`);
     const cls = ['edge-path'];
     if (isActiveEdge) cls.push('is-active');
@@ -1405,6 +1419,89 @@ function toggleFlowPackets() {
 // Dialogs & Helpers
 // ---------------------------------------------------------------------------
 
+function getExcalidrawFormArgs() {
+  const scope = $('excal-scope-select')?.value || 'global';
+  const activeNode = state.graph?.nodes?.find((n) => n.id === state.activeNodeId || state.selectedIds.has(n.id));
+  return {
+    scope,
+    targetDir: $('excal-target-input')?.value.trim() || undefined,
+    workspaceDir: $('excal-workspace-input')?.value.trim() || undefined,
+    alsoRawJson: Boolean($('excal-raw-json-chk')?.checked),
+    conversationId: scope === 'conversation' ? (activeNode?.id || state.excalCtx?.conversationId || '') : undefined,
+    projectId: scope === 'project' ? (activeNode?.zoneId || state.excalCtx?.projectId || '') : undefined,
+  };
+}
+
+function renderExcalidrawWatchers(watchers = []) {
+  const list = $('excal-watchers-list');
+  if (!list) return;
+  if (!watchers.length) {
+    list.innerHTML = '<div class="domain-label">当前暂无后台监控进程</div>';
+    return;
+  }
+  list.innerHTML = watchers.map((w) => `
+    <div class="excal-watcher-row">
+      <div class="excal-watcher-meta" title="${escapeHtml(w.outputFile || '')}">
+        <strong style="color:${w.alive ? '#34d399' : '#94a3b8'}">${w.alive ? '运行中' : '已停止'}</strong>
+        · ${escapeHtml(w.scope)} · PID ${w.pid || '-'} · 同步 ${w.syncCount || 0} 次
+      </div>
+      ${w.alive ? `<button type="button" class="mini-btn btn-danger" data-excal-stop="${escapeHtml(w.watchId)}">停止</button>` : ''}
+    </div>
+  `).join('');
+}
+
+async function refreshExcalidrawStatus() {
+  const res = await app.callServerTool({ name: 'app_a2a_action', arguments: { action: 'excalidraw_status' } }).catch(() => null);
+  const sc = res?.structuredContent;
+  if (!sc?.ok) return;
+  const sel = $('excal-vault-select');
+  if (sel) {
+    const vaults = sc.detectedVaults || [];
+    sel.innerHTML = vaults.length
+      ? vaults.map((v) => `<option value="${escapeHtml(v.suggestedDir)}">${escapeHtml(v.name)}${v.excalidrawPluginInstalled ? '（已装插件）' : '（需装 Excalidraw 插件）'}</option>`).join('') + '<option value="">自定义目录…</option>'
+      : '<option value="">未检测到 Vault（请手动输入目录）</option>';
+    if (!$('excal-target-input').value.trim() && vaults[0]?.suggestedDir) {
+      $('excal-target-input').value = vaults[0].suggestedDir;
+    }
+  }
+  renderExcalidrawWatchers(sc.watchers || []);
+}
+
+async function openExcalidrawDialog(ctx = {}) {
+  state.excalCtx = ctx;
+  if (ctx.scope && $('excal-scope-select')) $('excal-scope-select').value = ctx.scope;
+  const st = $('excal-status-line');
+  if (st) st.hidden = true;
+  $('dlg-excalidraw')?.showModal();
+  await refreshExcalidrawStatus();
+}
+
+async function runExcalidrawAction(action) {
+  const btn = action === 'excalidraw_export' ? $('btn-excal-export') : $('btn-excal-watch');
+  const st = $('excal-status-line');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await app.callServerTool({ name: 'app_a2a_action', arguments: { action, ...getExcalidrawFormArgs() } });
+    const sc = res?.structuredContent;
+    if (sc?.ok) {
+      const stats = sc.stats || sc.initialStats || {};
+      const out = sc.outputFile || sc.watcher?.outputFile || '';
+      if (st) {
+        st.hidden = false;
+        st.textContent = `${action === 'excalidraw_export' ? '已增量导出' : '已启动独立监控'}：${out}（保留手绘 ${stats.preservedUserCount ?? 0} · 新增 ${stats.addedCount ?? 0} · 总元素 ${stats.totalElements ?? 0}）`;
+      }
+      showToast(action === 'excalidraw_export' ? 'Excalidraw 无损镜像已更新' : `已启动独立监控进程 PID ${sc.watcher?.pid || ''}`, 'ok');
+      await refreshExcalidrawStatus();
+    } else {
+      showToast(sc?.error || '操作失败', 'err');
+    }
+  } catch (err) {
+    showToast(`操作异常：${err?.message || err}`, 'err');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 function openEdgePopover(edgeId) {
   const edge = state.visibleEdges.find((e) => e.id === edgeId);
   if (!edge) return;
@@ -1582,6 +1679,7 @@ function openContextMenu(e) {
       { label: '基于此节点新建派生任务', kbd: 'N', run: () => openSpawnDialog([nid], { projectId: node?.projectId, position: { x: Math.round(w.x + 180), y: Math.round(w.y - 40) } }) },
       { label: '注入当前输入框', run: () => injectNodesIntoCurrentChat([nid]) },
       { label: '发起 A2A 引用连线', kbd: 'C', run: () => { setToolMode('wire'); startWireDrag(nid, null, $('viewport')); } },
+      { label: '导出到 Obsidian Excalidraw', run: () => openExcalidrawDialog({ scope: 'conversation', conversationId: nid }) },
       { sep: true },
       { label: node?.pinned ? '取消置顶' : '置顶此节点', run: async () => { await app.callServerTool({ name: 'app_reassign_zone', arguments: { conversationId: nid, pinned: !node?.pinned } }); await refreshGraph(false, true); } },
       { label: node?.archived ? '从归档恢复至左侧' : '无损归档隐藏', danger: !node?.archived, run: async () => { await app.callServerTool({ name: 'app_reassign_zone', arguments: { conversationId: nid, archived: !node?.archived } }); await refreshGraph(false, true); } },
@@ -1604,6 +1702,7 @@ function openContextMenu(e) {
       { label: '在此处放置空间便签', kbd: 'T', run: () => createStickyNoteAt(w.x, w.y) },
       { sep: true },
       { label: '适配全图视野', kbd: 'F', run: () => fitToView(56, false) },
+      { label: 'Obsidian Excalidraw 镜像…', run: () => openExcalidrawDialog(hitZone ? { scope: 'project', projectId: hitZone.id } : {}) },
       { label: '快捷键速查表', kbd: '?', run: () => $('dlg-shortcuts').showModal() },
     );
   }
@@ -1788,12 +1887,39 @@ function bindViewportInteractions() {
 
   vp.addEventListener('wheel', (e) => {
     e.preventDefault();
+    setInteracting(true);
+    clearTimeout(state.wheelEndTimer);
+    state.wheelEndTimer = setTimeout(() => { if (!state.drag) setInteracting(false); }, 140);
     const rect = vp.getBoundingClientRect();
     const px = e.clientX - rect.left; const py = e.clientY - rect.top;
     const nextScale = Math.max(0.2, Math.min(2.2, state.camTarget.scale * (e.deltaY < 0 ? 1.14 : 0.875)));
     const ratio = nextScale / state.camTarget.scale;
     animateCameraTo(px - (px - state.camTarget.x) * ratio, py - (py - state.camTarget.y) * ratio, nextScale);
   }, { passive: false });
+
+  // Lightweight hover edge reveal in 'focus' edge mode
+  const nodesLayerEl = $('nodes-layer');
+  if (nodesLayerEl) {
+    nodesLayerEl.addEventListener('pointerover', (e) => {
+      if (state.drag) return;
+      const card = e.target.closest?.('[data-node-id]');
+      const nid = card?.dataset?.nodeId || null;
+      if (nid && nid !== state.hoverNodeId) {
+        state.hoverNodeId = nid;
+        if (state.edgeDisplayMode === 'focus' || state.focusEgo) updateEdgeHighlightClasses();
+      }
+    });
+    nodesLayerEl.addEventListener('pointerout', (e) => {
+      const card = e.target.closest?.('[data-node-id]');
+      if (!card) return;
+      const rel = e.relatedTarget?.closest?.('[data-node-id]');
+      if (rel?.dataset?.nodeId === card.dataset.nodeId) return;
+      if (state.hoverNodeId === card.dataset.nodeId) {
+        state.hoverNodeId = null;
+        if (state.edgeDisplayMode === 'focus' || state.focusEgo) updateEdgeHighlightClasses();
+      }
+    });
+  }
 
   vp.addEventListener('dblclick', (e) => {
     const nodeEl = e.target.closest?.('[data-node-id]');
@@ -1966,6 +2092,7 @@ function bindViewportInteractions() {
       const ws = screenToWorld(e.clientX, e.clientY);
       state.drag = { kind: 'node', nodeId, dragIds, origPositions, startClientX: e.clientX, startClientY: e.clientY, wStartX: ws.x, wStartY: ws.y, origX: p.x, origY: p.y, moved: false, shiftKey: e.shiftKey, hoverZoneId: null };
       for (const id of dragIds) state.nodeEls.get(id)?.classList.add('is-dragging');
+      setInteracting(true);
       vp.setPointerCapture(e.pointerId);
       return;
     }
@@ -1979,6 +2106,7 @@ function bindViewportInteractions() {
       const nodeOrig = {};
       for (const nid of zb.nodeIds) { const np = state.computed.nodePos.get(nid); if (np) nodeOrig[nid] = { x: np.x, y: np.y }; }
       state.drag = { kind: 'zone', zoneId: zid, startClientX: e.clientX, startClientY: e.clientY, origZoneX: zb.x, origZoneY: zb.y, nodeIds: [...zb.nodeIds], nodeOrig, moved: false };
+      setInteracting(true);
       vp.setPointerCapture(e.pointerId);
       return;
     }
@@ -1986,11 +2114,12 @@ function bindViewportInteractions() {
     if (!state.spaceHeld && (state.toolMode === 'box' || e.shiftKey)) {
       const r = vp.getBoundingClientRect();
       state.drag = { kind: 'marquee', startX: e.clientX - r.left, startY: e.clientY - r.top, additive: e.shiftKey, hits: [] };
-      marqueeBox.hidden = false; vp.setPointerCapture(e.pointerId); return;
+      marqueeBox.hidden = false; setInteracting(true); vp.setPointerCapture(e.pointerId); return;
     }
 
     state.camVel.vx = 0; state.camVel.vy = 0;
     state.drag = { kind: 'pan', startClientX: e.clientX, startClientY: e.clientY, lastX: e.clientX, lastY: e.clientY, lastT: performance.now(), vx: 0, vy: 0, origCamX: state.camera.x, origCamY: state.camera.y, moved: false };
+    setInteracting(true);
     vp.classList.add('is-panning'); vp.setPointerCapture(e.pointerId);
   });
 
@@ -2103,6 +2232,7 @@ function bindViewportInteractions() {
     const d = state.drag;
     if (!d) return;
     state.drag = null;
+    setInteracting(false);
     vp.classList.remove('is-panning', 'is-wiring');
     hideSnapGuides();
     try { vp.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
@@ -2322,6 +2452,21 @@ function bindUiControls() {
 
   // Native-Model Swarm Steward
   $('btn-steward').addEventListener('click', openStewardDialog);
+  $('btn-excal-mirror')?.addEventListener('click', () => openExcalidrawDialog());
+  $('excal-vault-select')?.addEventListener('change', (e) => {
+    if (e.target.value) $('excal-target-input').value = e.target.value;
+  });
+  $('btn-excal-export')?.addEventListener('click', () => runExcalidrawAction('excalidraw_export'));
+  $('btn-excal-watch')?.addEventListener('click', () => runExcalidrawAction('excalidraw_watch_start'));
+  $('excal-watchers-list')?.addEventListener('click', async (e) => {
+    const sb = e.target.closest('[data-excal-stop]');
+    if (!sb) return;
+    sb.disabled = true;
+    const res = await app.callServerTool({ name: 'app_a2a_action', arguments: { action: 'excalidraw_watch_stop', watchId: sb.dataset.excalStop } }).catch(() => null);
+    if (res?.structuredContent?.ok) showToast('已停止 Excalidraw 后台监控进程', 'ok');
+    else showToast(res?.structuredContent?.error || '停止失败', 'warn');
+    refreshExcalidrawStatus();
+  });
   document.querySelectorAll('.steward-task-card').forEach((card) => {
     card.addEventListener('click', () => {
       state.stewardTask = card.dataset.stewardTask;
@@ -2421,7 +2566,19 @@ function bindUiControls() {
 
   $('search-input').addEventListener('input', (e) => { state.searchQuery = e.target.value; renderZonesAndNodes(); });
   $('btn-toggle-archived').addEventListener('click', (e) => { state.showArchived = !state.showArchived; e.currentTarget.classList.toggle('is-on', state.showArchived); e.currentTarget.setAttribute('aria-pressed', String(state.showArchived)); renderZonesAndNodes(); });
-  $('btn-toggle-auto-edges').addEventListener('click', (e) => { state.showAutoEdges = !state.showAutoEdges; e.currentTarget.classList.toggle('is-on', state.showAutoEdges); e.currentTarget.setAttribute('aria-pressed', String(state.showAutoEdges)); renderZonesAndNodes(); });
+  $('btn-toggle-auto-edges').addEventListener('click', (e) => {
+    const order = ['focus', 'all', 'manual'];
+    const labels = { focus: '聚焦边', all: '全量边', manual: '仅手动' };
+    const idx = order.indexOf(state.edgeDisplayMode);
+    state.edgeDisplayMode = order[(idx + 1) % order.length];
+    const btn = e.currentTarget;
+    btn.textContent = labels[state.edgeDisplayMode];
+    const active = state.edgeDisplayMode !== 'manual';
+    btn.classList.toggle('is-on', active);
+    btn.setAttribute('aria-pressed', String(active));
+    renderZonesAndNodes();
+    showToast(`关系边模式：${labels[state.edgeDisplayMode]}`, 'ok', { duration: 1600 });
+  });
   $('btn-toggle-focus-ego').addEventListener('click', (e) => { state.focusEgo = !state.focusEgo; e.currentTarget.classList.toggle('is-on', state.focusEgo); e.currentTarget.setAttribute('aria-pressed', String(state.focusEgo)); highlightSelectionClasses(); updateEdgeHighlightClasses(); });
   $('btn-refresh').addEventListener('click', () => refreshGraph(true, false));
   $('btn-sidebar-ctl').addEventListener('click', openSidebarDialog);
