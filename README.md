@@ -50,7 +50,7 @@ flowchart LR
 | **原生 Swarm 看板** | 内置 4-Tab 看板（Overview / Hive+Mentions 双图 `#seq` 回放 / Board 留言板 / Members 名册）与像素风蜂精灵动效。 |
 | **额度观测与安全收纳** | 基于物理步数、体积与子代理的 `costScore` 估算 + `/usage` 水位读取；左侧原生列表支持**一键无损归档收纳与双写快照还原**（零删除）。 |
 | **聚焦边 & 流畅引擎 (v5.0)** | 默认**聚焦边**三态切换（`聚焦边` → `全量边` → `仅手动`）+ 悬停揭示一跳关联；收紧通用词权重降低边噪音；移除卡片级 `backdrop-filter` 并在拖拽/缩放时暂停星空与动画，彻底消除卡顿。 |
-| **Obsidian Excalidraw 镜像 (v5.0)** | 独立进程编译 4 泳道（对话流程 / 实时进度 / 代码架构 / 变更流）`.excalidraw.md`（可选原始 `.excalidraw` JSON）；**无损增量合并** 100% 保留手绘元素与拖拽坐标，支持 `fs.watch` 后台守护与 `SIGTERM` 优雅退出。 |
+| **Obsidian Excalidraw 镜像 (v5.1)** | 独立进程编译 **5 原生 `frame` 分区**（会话拓扑 / 进度条与里程碑 / 代码架构文件树 / `.db-wal` 与 transcript 监控流 / 双向指令收件箱）；支持 **LZ-String 压缩兼容**、`file:///` 跳转、无损合并；在看板框内写 `>> 指令` 或 `@agy!` 自动同步回 Antigravity 对话框 Pill / 立即执行。 |
 | **官方合规双通道桥接** | stdio MCP 子进程无 `ANTIGRAVITY_LS_ADDRESS` 时，自动通过官方 `app.sendMessage(target: "new")`、`agy -p` 与审计级 `server/ls-bridge.mjs` 完成联动，绝不探测宿主进程。 |
 
 ---

@@ -415,6 +415,23 @@
     font-size: 11.5px;
   }
   .excal-watcher-meta { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--s-text-muted); }
+  .excal-inbox-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 7px 9px;
+    border-radius: 8px;
+    background: var(--p-bg-0);
+    border: 1px solid var(--s-border);
+    font-size: 11.5px;
+  }
+  .excal-inbox-text { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--s-text); }
+  .excal-inbox-actions { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+  .excal-badge { font-size: 10px; font-weight: 600; padding: 1px 5px; border-radius: 4px; border: 1px solid var(--s-border); color: var(--s-text-muted); }
+  .excal-badge.is-pending { color: #fde68a; border-color: oklch(0.8 0.145 82 / 0.5); }
+  .excal-badge.is-synced { color: #7dd3fc; border-color: oklch(0.74 0.145 225 / 0.5); }
+  .excal-badge.is-done { color: #6ee7b7; border-color: oklch(0.76 0.145 162 / 0.5); }
 
   .sidebar-ctl-btn {
     display: inline-flex;

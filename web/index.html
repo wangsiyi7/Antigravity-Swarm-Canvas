@@ -795,13 +795,22 @@
           <input type="checkbox" id="excal-raw-json-chk" />
           <span>同时导出标准 <code>.excalidraw</code> 原始 JSON（兼容未装插件的网页版）</span>
         </label>
+        <label class="check-row">
+          <input type="checkbox" id="excal-auto-send-chk" />
+          <span>自动将 <code>&gt;&gt;!</code> / <code>@agy!</code> 指令立即发送到当前对话</span>
+        </label>
 
-        <div class="safe-note">无损合并保障：独立子进程运行（互不卡顿）；增量同步时 100% 保留手绘元素与已拖拽坐标，仅更新状态与新增卡片。</div>
+        <div class="safe-note">双向同步：在看板 Frame 5 虚线框内写字（或画布任意处写 <code>&gt;&gt; 指令</code>）自动填入对话框 Pill；写 <code>&gt;&gt;!</code> / <code>@agy!</code> 可立即派发执行。</div>
         <div id="excal-status-line" class="dlg-meta" hidden></div>
 
         <div class="dlg-foot">
           <button type="button" id="btn-excal-export" class="bar-btn bar-primary">立即导出 / 增量更新</button>
           <button type="button" id="btn-excal-watch" class="bar-btn bar-accent">启动独立监控进程</button>
+        </div>
+
+        <div class="insp-section" style="margin-top:4px;">
+          <h4 class="insp-sec-title">双向指令收件箱（Excalidraw → 对话框）</h4>
+          <div id="excal-inbox-list" class="insp-list"></div>
         </div>
 
         <div class="insp-section" style="margin-top:4px;">

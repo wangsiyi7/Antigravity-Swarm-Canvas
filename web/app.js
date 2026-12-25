@@ -1450,6 +1450,106 @@ function renderExcalidrawWatchers(watchers = []) {
   `).join('');
 }
 
+function formatExcalPrompt(cmd) {
+  return cmd.nearestContext
+    ? `[Excalidraw 看板 · 上下文: ${cmd.nearestContext}]\n${cmd.prompt}`
+    : `[Excalidraw 看板指令]\n${cmd.prompt}`;
+}
+
+async function applyExcalidrawCommand(cmd, modeOverride = '') {
+  const mode = modeOverride || cmd.mode || 'composer';
+  const text = formatExcalPrompt(cmd);
+  const caps = app.getHostCapabilities?.() || {};
+  try {
+    if (mode === 'new_conversation' && caps.message) {
+      const msgRes = await app.sendMessage({
+        role: 'user',
+        content: [{ type: 'text', text }],
+        _meta: { 'com.google.antigravity/message': { target: 'new' } },
+      });
+      const newId = msgRes?._meta?.['com.google.antigravity/message']?.conversationId || '';
+      await app.callServerTool({ name: 'app_a2a_action', arguments: { action: 'excalidraw_ack_command', commandId: cmd.commandId, commandStatus: 'dispatched', receipt: newId ? `new:${newId.slice(0, 8)}` : 'new_conv' } }).catch(() => {});
+      showToast(`已从 Excalidraw 新建对话：${cmd.prompt.slice(0, 22)}`, 'ok');
+      return true;
+    }
+    if (mode === 'send_now' && caps.message) {
+      await app.sendMessage({ role: 'user', content: [{ type: 'text', text }] });
+      await app.callServerTool({ name: 'app_a2a_action', arguments: { action: 'excalidraw_ack_command', commandId: cmd.commandId, commandStatus: 'dispatched', receipt: 'sent_current' } }).catch(() => {});
+      showToast(`已派发 Excalidraw 指令：${cmd.prompt.slice(0, 22)}`, 'ok');
+      return true;
+    }
+    if (caps.updateModelContext) {
+      await app.updateModelContext({
+        content: [{
+          type: 'text',
+          text,
+          _meta: { 'com.google.antigravity/ui': { label: `Excalidraw: ${cmd.prompt.slice(0, 18)}`, description: cmd.nearestContext ? `上下文：${cmd.nearestContext}` : '来自 Obsidian Excalidraw 看板指令' } },
+        }],
+      });
+      await app.callServerTool({ name: 'app_a2a_action', arguments: { action: 'excalidraw_ack_command', commandId: cmd.commandId, commandStatus: 'synced_composer', receipt: 'composer_pill' } }).catch(() => {});
+      showToast(`已同步到对话框 Pill：${cmd.prompt.slice(0, 20)}`, 'ok', caps.message ? {
+        actionLabel: '立即发送',
+        onAction: () => applyExcalidrawCommand(cmd, 'send_now'),
+      } : {});
+      return true;
+    }
+  } catch (err) {
+    showToast(`指令同步失败：${err?.message || err}`, 'err');
+  }
+  return false;
+}
+
+function renderExcalidrawInbox(recent = []) {
+  state.excalRecentCmds = recent;
+  const list = $('excal-inbox-list');
+  if (!list) return;
+  if (!recent.length) {
+    list.innerHTML = '<div class="domain-label">暂无来自 Excalidraw 的指令（在看板 Frame 5 虚线框写字即可触发）</div>';
+    return;
+  }
+  list.innerHTML = recent.slice(0, 6).map((c) => {
+    const cls = c.status === 'dispatched' ? 'is-done' : c.status === 'synced_composer' ? 'is-synced' : 'is-pending';
+    const lbl = c.status === 'dispatched' ? '已发送' : c.status === 'synced_composer' ? '已填入' : '待同步';
+    return `<div class="excal-inbox-row">
+      <span class="excal-badge ${cls}">${lbl}</span>
+      <span class="excal-inbox-text" title="${escapeHtml(c.prompt)}${c.nearestContext ? ` · 上下文: ${escapeHtml(c.nearestContext)}` : ''}">${escapeHtml(c.prompt)}</span>
+      <span class="excal-inbox-actions">
+        <button type="button" class="mini-btn" data-excal-fill="${escapeHtml(c.commandId)}">填入</button>
+        <button type="button" class="mini-btn bar-primary" data-excal-send="${escapeHtml(c.commandId)}">发送</button>
+      </span>
+    </div>`;
+  }).join('');
+}
+
+async function pollExcalidrawInbox(force = false) {
+  if (state.excalPolling) return;
+  const dlgOpen = Boolean($('dlg-excalidraw')?.open);
+  if (!force && !dlgOpen && !state.excalHasAliveWatcher) return;
+  state.excalPolling = true;
+  try {
+    const res = await app.callServerTool({ name: 'app_a2a_action', arguments: { action: 'excalidraw_poll_commands' } }).catch(() => null);
+    const sc = res?.structuredContent;
+    if (!sc?.ok) return;
+    if (dlgOpen) renderExcalidrawInbox(sc.recent || []);
+    const autoSend = Boolean($('excal-auto-send-chk')?.checked);
+    for (const cmd of (sc.pending || [])) {
+      const targetMode = (cmd.mode === 'send_now' && !autoSend) ? 'composer' : cmd.mode;
+      await applyExcalidrawCommand(cmd, targetMode);
+    }
+    if ((sc.pending || []).length && dlgOpen) {
+      const after = await app.callServerTool({ name: 'app_a2a_action', arguments: { action: 'excalidraw_poll_commands' } }).catch(() => null);
+      if (after?.structuredContent?.ok) renderExcalidrawInbox(after.structuredContent.recent || []);
+    }
+  } finally {
+    state.excalPolling = false;
+  }
+}
+
+function ensureExcalidrawPollTimer() {
+  if (state.excalPollTimer) return;
+  state.excalPollTimer = setInterval(() => { pollExcalidrawInbox(false); }, 3000);
+}
+
 async function refreshExcalidrawStatus() {
   const res = await app.callServerTool({ name: 'app_a2a_action', arguments: { action: 'excalidraw_status' } }).catch(() => null);
   const sc = res?.structuredContent;
@@ -1464,7 +1564,10 @@ async function refreshExcalidrawStatus() {
       $('excal-target-input').value = vaults[0].suggestedDir;
     }
   }
-  renderExcalidrawWatchers(sc.watchers || []);
+  const watchers = sc.watchers || [];
+  state.excalHasAliveWatcher = watchers.some((w) => w.alive);
+  renderExcalidrawWatchers(watchers);
+  if (state.excalHasAliveWatcher) ensureExcalidrawPollTimer();
 }
 
 async function openExcalidrawDialog(ctx = {}) {
@@ -1473,7 +1576,9 @@ async function openExcalidrawDialog(ctx = {}) {
   const st = $('excal-status-line');
   if (st) st.hidden = true;
   $('dlg-excalidraw')?.showModal();
+  ensureExcalidrawPollTimer();
   await refreshExcalidrawStatus();
+  await pollExcalidrawInbox(true);
 }
 
 async function runExcalidrawAction(action) {
@@ -2467,6 +2572,17 @@ function bindUiControls() {
     else showToast(res?.structuredContent?.error || '停止失败', 'warn');
     refreshExcalidrawStatus();
   });
+  $('excal-inbox-list')?.addEventListener('click', async (e) => {
+    const fillBtn = e.target.closest('[data-excal-fill]');
+    const sendBtn = e.target.closest('[data-excal-send]');
+    const cmdId = fillBtn?.dataset?.excalFill || sendBtn?.dataset?.excalSend;
+    if (!cmdId) return;
+    const cmd = (state.excalRecentCmds || []).find((c) => c.commandId === cmdId);
+    if (!cmd) return;
+    if (fillBtn) await applyExcalidrawCommand(cmd, 'composer');
+    else if (sendBtn) await applyExcalidrawCommand(cmd, cmd.mode === 'new_conversation' ? 'new_conversation' : 'send_now');
+    await pollExcalidrawInbox(true);
+  });
   document.querySelectorAll('.steward-task-card').forEach((card) => {
     card.addEventListener('click', () => {
       state.stewardTask = card.dataset.stewardTask;
@@ -2983,6 +3099,7 @@ async function init() {
     await app.connect();
     applyThemeContext(app.getHostContext());
     setTimeout(() => { if (!state.graph) refreshGraph(false, true); }, 350);
+    setTimeout(() => { refreshExcalidrawStatus(); }, 1800);
   } catch (err) {
     $('canvas-empty').hidden = false;
     $('canvas-empty').textContent = `无法连接宿主 MCP App 通道：${err?.message || err}`;

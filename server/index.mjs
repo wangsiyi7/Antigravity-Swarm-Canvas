@@ -22,6 +22,8 @@ import {
   startExcalidrawWatcher,
   stopExcalidrawWatcher,
   listExcalidrawWatchers,
+  pollExcalidrawCommands,
+  ackExcalidrawCommand,
 } from './excalidraw-mirror.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -318,7 +320,7 @@ setToolMeta('canvas_graph_read', {
 
 server.tool(
   'canvas_a2a_dispatch',
-  '执行 A2A 蜂群画布编排动作（upsert_edge / delete_edge / move_nodes / reassign_zone / spawn_from_nodes / dispatch_steward / refresh_quota / hide_sidebar / restore_sidebar / update_node_meta / excalidraw_export / excalidraw_watch_start / excalidraw_watch_stop / excalidraw_status）。',
+  '执行 A2A 蜂群画布编排动作（upsert_edge / delete_edge / move_nodes / reassign_zone / spawn_from_nodes / dispatch_steward / refresh_quota / hide_sidebar / restore_sidebar / update_node_meta / excalidraw_*）。',
   {
     action: z.enum([
       'upsert_edge',
@@ -335,6 +337,8 @@ server.tool(
       'excalidraw_watch_start',
       'excalidraw_watch_stop',
       'excalidraw_status',
+      'excalidraw_poll_commands',
+      'excalidraw_ack_command',
     ]),
     edgeId: z.string().optional(),
     source: z.string().optional(),
@@ -367,6 +371,10 @@ server.tool(
     workspaceDir: z.string().optional(),
     watchId: z.string().optional(),
     alsoRawJson: z.boolean().optional(),
+    commandId: z.string().optional(),
+    commandStatus: z.enum(['pending', 'synced_composer', 'dispatched', 'dismissed']).optional(),
+    receipt: z.string().optional(),
+    autoDispatchCli: z.boolean().optional(),
   },
   async (args) => {
     let res;
@@ -445,6 +453,7 @@ server.tool(
           projectId: args.projectId || args.zoneId,
           workspaceDir: args.workspaceDir,
           alsoRawJson: Boolean(args.alsoRawJson),
+          autoDispatchCli: Boolean(args.autoDispatchCli),
         });
         break;
       case 'excalidraw_watch_stop':
@@ -452,6 +461,16 @@ server.tool(
         break;
       case 'excalidraw_status':
         res = listExcalidrawWatchers(store);
+        break;
+      case 'excalidraw_poll_commands':
+        res = pollExcalidrawCommands(store);
+        break;
+      case 'excalidraw_ack_command':
+        res = await ackExcalidrawCommand(store, {
+          commandId: args.commandId,
+          status: args.commandStatus || 'synced_composer',
+          receipt: args.receipt || '',
+        });
         break;
     }
     return res?.ok
@@ -604,6 +623,7 @@ server.tool(
     action: z.enum([
       'build_context_bundle', 'spawn_from_nodes', 'dispatch_steward', 'refresh_quota', 'hide_sidebar', 'restore_sidebar',
       'excalidraw_export', 'excalidraw_watch_start', 'excalidraw_watch_stop', 'excalidraw_status',
+      'excalidraw_poll_commands', 'excalidraw_ack_command',
     ]),
     nodeIds: z.array(z.string()).optional(),
     sourceIds: z.array(z.string()).optional(),
@@ -627,6 +647,10 @@ server.tool(
     workspaceDir: z.string().optional(),
     watchId: z.string().optional(),
     alsoRawJson: z.boolean().optional(),
+    commandId: z.string().optional(),
+    commandStatus: z.enum(['pending', 'synced_composer', 'dispatched', 'dismissed']).optional(),
+    receipt: z.string().optional(),
+    autoDispatchCli: z.boolean().optional(),
   },
   async (args) => {
     let res;
@@ -675,11 +699,20 @@ server.tool(
         projectId: args.projectId,
         workspaceDir: args.workspaceDir,
         alsoRawJson: Boolean(args.alsoRawJson),
+        autoDispatchCli: Boolean(args.autoDispatchCli),
       });
     } else if (args.action === 'excalidraw_watch_stop') {
       res = stopExcalidrawWatcher(store, args.watchId || '');
     } else if (args.action === 'excalidraw_status') {
       res = listExcalidrawWatchers(store);
+    } else if (args.action === 'excalidraw_poll_commands') {
+      res = pollExcalidrawCommands(store);
+    } else if (args.action === 'excalidraw_ack_command') {
+      res = await ackExcalidrawCommand(store, {
+        commandId: args.commandId,
+        status: args.commandStatus || 'synced_composer',
+        receipt: args.receipt || '',
+      });
     } else {
       res = await restoreSidebarConversations(store, { dryRun: Boolean(args.dryRun) });
     }

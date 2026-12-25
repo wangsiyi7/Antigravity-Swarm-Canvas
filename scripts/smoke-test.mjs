@@ -4,6 +4,7 @@ import os from 'node:os';
 import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { computeLayout, checkLayoutOverlaps } from '../web/layout.js';
+import { compressToBase64, parseExistingExcalidrawMarkdown } from '../server/excalidraw-compiler.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
@@ -86,7 +87,7 @@ async function run() {
     const htmlBytes = Buffer.byteLength(item.text, 'utf8');
     assert(htmlBytes > 10000 && htmlBytes < 600 * 1024, `app.html bad size: ${htmlBytes}`);
     assert(!item.text.includes('/*__INLINE_JS__*/') && !item.text.includes('/*__INLINE_CSS__*/'), 'unreplaced bundle markers');
-    for (const reqId of ['tool-dock', 'marquee-box', 'guides-layer', 'dlg-cmd', 'swarm-pulse-btn', 'starfield-canvas', 'dlg-overview', 'dlg-steward', 'exec-hud', 'sky-popover', 'dlg-swarm-board', 'replay-bar', 'btn-native-swarms', 'sb-graph-svg', 'chk-follow-light', 'btn-new-session', 'ctx-menu', 'notes-layer', 'dlg-shortcuts', 'btn-redo', 'btn-tool-lock', 'btn-excal-mirror', 'dlg-excalidraw']) {
+    for (const reqId of ['tool-dock', 'marquee-box', 'guides-layer', 'dlg-cmd', 'swarm-pulse-btn', 'starfield-canvas', 'dlg-overview', 'dlg-steward', 'exec-hud', 'sky-popover', 'dlg-swarm-board', 'replay-bar', 'btn-native-swarms', 'sb-graph-svg', 'chk-follow-light', 'btn-new-session', 'ctx-menu', 'notes-layer', 'dlg-shortcuts', 'btn-redo', 'btn-tool-lock', 'btn-excal-mirror', 'dlg-excalidraw', 'excal-inbox-list', 'excal-auto-send-chk']) {
       assert(item.text.includes(`id="${reqId}"`), `missing UI component id="${reqId}"`);
     }
     assert(item.text.includes('data-tool="hand"') && item.text.includes('data-tool="create"') && item.text.includes('data-tool="note"') && item.text.includes('data-spawn-mode="blank"'), 'missing v4.0 Excalidraw tools / blank session UI');
@@ -281,7 +282,7 @@ async function run() {
     assert(hRes.structuredContent?.ok === true && hRes.structuredContent.dryRun === true, 'hide_sidebar dryRun failed');
     console.log('[OK] hide_sidebar dryRun:', JSON.stringify(hRes.structuredContent));
 
-    // v5.0 Obsidian Excalidraw mirror: non-destructive merge + detached watcher lifecycle (in os.tmpdir only)
+    // v5.1 Obsidian Excalidraw 5-frame native dashboard + LZ-String + bidirectional command queue (in os.tmpdir only)
     const excalDir = path.join(tempDataDir, 'excal-out');
     const ex1 = await rpc('tools/call', {
       name: 'app_a2a_action',
@@ -289,39 +290,68 @@ async function run() {
     });
     const sc1 = ex1.structuredContent;
     assert(sc1?.ok === true && fs.existsSync(sc1.outputFile) && fs.existsSync(sc1.rawJsonFile), 'excalidraw_export failed');
-    // Inject a synthetic user hand-drawn element and move a managed card to test non-destructive merge
     const rawMd = fs.readFileSync(sc1.outputFile, 'utf8');
     const mDraw = rawMd.match(/(```json\s*\r?\n)([\s\S]*?)(\r?\n```)/);
     assert(mDraw, 'excalidraw markdown missing json block');
     const parsedDoc = JSON.parse(mDraw[2]);
+
+    // Assert native v2 components: frame, ellipse, diamond, inbox-zone
+    const elTypes = new Set(parsedDoc.elements.map((e) => e.type));
+    assert(elTypes.has('frame') && elTypes.has('ellipse') && elTypes.has('diamond'), `missing native Excalidraw types: ${Array.from(elTypes).join(',')}`);
+    const inboxZone = parsedDoc.elements.find((e) => e.customData?.kind === 'inbox-zone');
+    assert(inboxZone, 'missing inbox-zone element');
+    assert(parsedDoc.elements.filter((e) => e.type === 'frame').length === 5, 'expected 5 native frames');
+
+    // Verify LZ-String Base64 compressed-json round-trip decoding
+    const compPayload = compressToBase64(JSON.stringify(parsedDoc));
+    const compMd = `---\nexcalidraw-plugin: parsed\n---\n# Drawing\n\`\`\`compressed-json\n${compPayload}\n\`\`\`\n`;
+    const decomp = parseExistingExcalidrawMarkdown(compMd);
+    assert(decomp.ok === true && decomp.compressed === true && decomp.doc.elements.length === parsedDoc.elements.length, 'LZ-String compressed-json parse failed');
+
+    // Inject user hand-drawn element, move a managed card, AND inject 2 user commands
     parsedDoc.elements.push({ id: 'user_hand_drawn_1', type: 'text', x: 1200, y: 80, width: 120, height: 24, text: 'User Note', originalText: 'User Note', fontSize: 16, fontFamily: 2, isDeleted: false });
+    parsedDoc.elements.push({ id: 'user_cmd_inbox_1', type: 'text', x: inboxZone.x + 24, y: inboxZone.y + 80, width: 180, height: 24, text: '>> 优化缓存策略', originalText: '>> 优化缓存策略', fontSize: 14, fontFamily: 2, isDeleted: false });
     const movedCard = parsedDoc.elements.find((e) => e.customData?.kind === 'card');
     assert(movedCard, 'no managed card found in excalidraw output');
+    parsedDoc.elements.push({ id: 'user_cmd_bang_1', type: 'text', x: movedCard.x + 20, y: movedCard.y + 10, width: 180, height: 24, text: '@agy! 检查构建脚本', originalText: '@agy! 检查构建脚本', fontSize: 14, fontFamily: 2, isDeleted: false });
     movedCard.x += 77; movedCard.y += 33;
     const savedMovedX = movedCard.x;
     const patchedMd = rawMd.replace(mDraw[0], `${mDraw[1]}${JSON.stringify(parsedDoc, null, 2)}${mDraw[3]}`);
     fs.writeFileSync(sc1.outputFile, patchedMd, 'utf8');
-    const ex2 = await rpc('tools/call', {
-      name: 'app_a2a_action',
-      arguments: { action: 'excalidraw_export', targetDir: excalDir, scope: 'global' },
-    });
-    const sc2 = ex2.structuredContent;
-    assert(sc2?.ok === true && sc2.stats.preservedUserCount >= 1 && sc2.stats.preservedManagedPosCount >= 1, `non-destructive merge failed: ${JSON.stringify(sc2?.stats)}`);
-    const rawMd2 = fs.readFileSync(sc2.outputFile, 'utf8');
-    assert(rawMd2.includes('user_hand_drawn_1') && rawMd2.includes('User Note'), 'user hand-drawn element lost!');
-    const parsedDoc2 = JSON.parse(rawMd2.match(/```json\s*\r?\n([\s\S]*?)\r?\n```/)[1]);
-    const checkMoved = parsedDoc2.elements.find((e) => e.id === movedCard.id);
-    assert(checkMoved && checkMoved.x === savedMovedX, 'user-moved managed card position lost!');
-    console.log('[OK] excalidraw_export non-destructive merge passed (preservedUser=%d, preservedPos=%d)', sc2.stats.preservedUserCount, sc2.stats.preservedManagedPosCount);
 
-    // Detached watcher start -> status alive -> stop
+    // Start detached watcher so poll_commands discovers outputFile
     const wsRes = await rpc('tools/call', {
       name: 'app_a2a_action',
       arguments: { action: 'excalidraw_watch_start', targetDir: excalDir, scope: 'global' },
     });
     const wsSc = wsRes.structuredContent;
     assert(wsSc?.ok === true && wsSc.watcher?.watchId && wsSc.watcher?.pid > 0, `excalidraw_watch_start failed: ${JSON.stringify(wsSc)}`);
-    await new Promise((r) => setTimeout(r, 350));
+
+    // Poll inbound commands
+    const pollRes = await rpc('tools/call', { name: 'app_a2a_action', arguments: { action: 'excalidraw_poll_commands' } });
+    const pollSc = pollRes.structuredContent;
+    const cmd1 = (pollSc?.pending || []).find((c) => c.prompt.includes('优化缓存策略'));
+    const cmd2 = (pollSc?.pending || []).find((c) => c.prompt.includes('检查构建脚本'));
+    assert(cmd1 && cmd1.mode === 'composer' && cmd1.inInbox === true, `inbox command missing or bad mode: ${JSON.stringify(pollSc?.pending)}`);
+    assert(cmd2 && cmd2.mode === 'send_now' && Boolean(cmd2.nearestContext), `bang command missing context: ${JSON.stringify(cmd2)}`);
+
+    // Ack command -> verify receipt written into Frame 5 and user elements preserved
+    const ackRes = await rpc('tools/call', {
+      name: 'app_a2a_action',
+      arguments: { action: 'excalidraw_ack_command', commandId: cmd1.commandId, commandStatus: 'synced_composer', receipt: 'smoke_pill' },
+    });
+    assert(ackRes.structuredContent?.ok === true && ackRes.structuredContent.command.status === 'synced_composer', 'excalidraw_ack_command failed');
+
+    const rawMd2 = fs.readFileSync(sc1.outputFile, 'utf8');
+    assert(rawMd2.includes('user_hand_drawn_1') && rawMd2.includes('User Note'), 'user hand-drawn element lost!');
+    assert(rawMd2.includes('[已填入对话框]') && rawMd2.includes('优化缓存策略'), 'sync receipt missing from Frame 5!');
+    const parsedDoc2 = JSON.parse(rawMd2.match(/```json\s*\r?\n([\s\S]*?)\r?\n```/)[1]);
+    const checkMoved = parsedDoc2.elements.find((e) => e.id === movedCard.id);
+    assert(checkMoved && checkMoved.x === savedMovedX, 'user-moved managed card position lost!');
+    console.log('[OK] excalidraw v5.1 (5 frames + LZ-String + bidirectional cmd + receipt + non-destructive merge) passed');
+
+    // Verify watcher alive -> stop cleanly
+    await new Promise((r) => setTimeout(r, 300));
     const stWatch = await rpc('tools/call', { name: 'app_a2a_action', arguments: { action: 'excalidraw_status' } });
     const foundW = (stWatch.structuredContent?.watchers || []).find((w) => w.watchId === wsSc.watcher.watchId);
     assert(foundW && foundW.alive === true, `watcher not alive: ${JSON.stringify(foundW)}`);
