@@ -46,7 +46,7 @@ async function main() {
 
   let out;
   if (cmd === 'status') {
-    const graph = await buildGraphPayload(store);
+    const graph = await buildGraphPayload(store, { forceRefresh: true });
     out = {
       ok: true,
       lsConfigured: Boolean(getLsConfig()),

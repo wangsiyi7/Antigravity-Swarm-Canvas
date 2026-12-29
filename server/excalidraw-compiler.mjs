@@ -1,7 +1,9 @@
-// Zero-dependency Obsidian Excalidraw v6.0 semantic compiler & non-destructive merger
+// Zero-dependency Obsidian Excalidraw v7.0 semantic compiler & non-destructive merger
 // Features:
 //   - EBUSY/EPERM retry atomicWriteFile (safe while Obsidian has file open)
 //   - schemaVer: 6 in-place upgrade (never delete user's open .excalidraw.md!)
+//   - .git mtime-gated workspaceSnapshotCache (LRU cap 16, 30s safety TTL)
+//   - Native /swarm War-Room Telemetry Card projection (headline, members, #channels, systemAttention)
 //   - groupIds on composite widgets so dragging never scatters elements
 //   - Embedded offline SVG data charts (type: "image", data:image/svg+xml;base64,...)
 //   - De-templated Session Long-Chain layouts driven by server/session-analyzer.mjs:
@@ -18,6 +20,7 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { analyzeSession, findBestStoryConversation } from './session-analyzer.mjs';
+import * as swarmReader from './swarm-reader.mjs';
 
 const HOME = os.homedir();
 const AG_DIR = path.join(HOME, '.gemini', 'antigravity');
@@ -25,6 +28,9 @@ const BRAIN_DIR = path.join(AG_DIR, 'brain');
 const CONVERSATIONS_DIR = path.join(AG_DIR, 'conversations');
 const MANAGED_BY = 'antigravity-swarm-canvas';
 const SCHEMA_VER = 6;
+const WORKSPACE_SNAPSHOT_CACHE_MAX = 16;
+const WORKSPACE_SNAPSHOT_TTL_MS = 30000;
+const workspaceSnapshotCache = new Map();
 const B64_KEY = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=';
 const B64_REV = Object.create(null);
 for (let i = 0; i < B64_KEY.length; i++) B64_REV[B64_KEY.charAt(i)] = i;
@@ -433,18 +439,46 @@ function buildFileHotspotSvg(files = [], width = 440, height = 165) {
 // Live Data Readers (workspace, git, .db-wal, task.md)
 // ---------------------------------------------------------------------------
 
+function statSig(fp) {
+  try {
+    const st = fs.statSync(fp);
+    return `${st.mtimeMs}:${st.size}`;
+  } catch {
+    return '0';
+  }
+}
+
 function readWorkspaceSnapshot(workspaceDir) {
   const result = { coreModules: [], metaModules: [], gitCommits: [], gitStatus: [], valid: false, rootName: '' };
-  if (!workspaceDir || !fs.existsSync(workspaceDir)) return result;
+  if (!workspaceDir) return result;
+  const normDir = path.resolve(workspaceDir);
+  const dirSig = statSig(normDir);
+  if (dirSig === '0') return result;
+
+  const gitDir = path.join(normDir, '.git');
+  const key = [
+    dirSig,
+    statSig(path.join(gitDir, 'HEAD')),
+    statSig(path.join(gitDir, 'logs', 'HEAD')),
+    statSig(path.join(gitDir, 'index')),
+  ].join('|');
+  const now = Date.now();
+  const hit = workspaceSnapshotCache.get(normDir);
+  if (hit && hit.key === key && (now - hit.cachedAt) < WORKSPACE_SNAPSHOT_TTL_MS) {
+    workspaceSnapshotCache.delete(normDir);
+    workspaceSnapshotCache.set(normDir, hit);
+    return hit.snapshot;
+  }
+
   result.valid = true;
-  result.rootName = path.basename(workspaceDir) || workspaceDir;
+  result.rootName = path.basename(normDir) || normDir;
   const coreNames = new Set(['server', 'web', 'src', 'app', 'lib', 'packages', 'api', 'core', 'components']);
   const allMods = [];
   try {
-    for (const ent of fs.readdirSync(workspaceDir, { withFileTypes: true })) {
+    for (const ent of fs.readdirSync(normDir, { withFileTypes: true })) {
       if (allMods.length >= 16) break;
       if (ent.name.startsWith('.') || IGNORE_DIRS.has(ent.name)) continue;
-      const fullPath = path.join(workspaceDir, ent.name);
+      const fullPath = path.join(normDir, ent.name);
       if (ent.isDirectory()) {
         let children = [];
         try {
@@ -467,21 +501,44 @@ function readWorkspaceSnapshot(workspaceDir) {
     result.metaModules = result.metaModules.slice(3, 8);
   }
   try {
-    const out = execFileSync('git', ['log', '-n', '5', '--oneline'], { cwd: workspaceDir, encoding: 'utf8', timeout: 2500, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    const out = execFileSync('git', ['log', '-n', '5', '--oneline'], { cwd: normDir, encoding: 'utf8', timeout: 2500, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
     if (out) result.gitCommits = out.split(/\r?\n/).slice(0, 5).map((l) => l.slice(0, 46));
   } catch { /* ignore */ }
   try {
-    const out = execFileSync('git', ['status', '--short'], { cwd: workspaceDir, encoding: 'utf8', timeout: 2500, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    const out = execFileSync('git', ['status', '--short'], { cwd: normDir, encoding: 'utf8', timeout: 2500, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
     if (out) result.gitStatus = out.split(/\r?\n/).slice(0, 12).map((l) => l.trim().slice(0, 48));
   } catch { /* ignore */ }
+
+  workspaceSnapshotCache.delete(normDir);
+  workspaceSnapshotCache.set(normDir, { key, cachedAt: now, snapshot: result });
+  if (workspaceSnapshotCache.size > WORKSPACE_SNAPSHOT_CACHE_MAX) {
+    const oldestKey = workspaceSnapshotCache.keys().next().value;
+    if (oldestKey !== undefined) workspaceSnapshotCache.delete(oldestKey);
+  }
   return result;
 }
 
+let sessionMonitorCache = { dirMtimeMs: -1, checkedAt: 0, result: { sessions: [], totalSizeMB: 0 } };
+const SESSION_MONITOR_TTL_MS = 5000;
+
 function readSessionFileMonitors() {
+  const now = Date.now();
+  let dirMtimeMs = -1;
+  try {
+    dirMtimeMs = fs.statSync(CONVERSATIONS_DIR).mtimeMs;
+  } catch {
+    dirMtimeMs = -1;
+  }
+  if (
+    dirMtimeMs === sessionMonitorCache.dirMtimeMs &&
+    (now - sessionMonitorCache.checkedAt) < SESSION_MONITOR_TTL_MS
+  ) {
+    return sessionMonitorCache.result;
+  }
   const sessions = [];
   let totalSizeMB = 0;
   try {
-    if (fs.existsSync(CONVERSATIONS_DIR)) {
+    if (dirMtimeMs >= 0) {
       const entries = [];
       for (const name of fs.readdirSync(CONVERSATIONS_DIR)) {
         if (!name.endsWith('.db') && !name.endsWith('.db-wal')) continue;
@@ -501,7 +558,9 @@ function readSessionFileMonitors() {
       }
     }
   } catch { /* ignore */ }
-  return { sessions, totalSizeMB: Number(totalSizeMB.toFixed(1)) };
+  const result = { sessions, totalSizeMB: Number(totalSizeMB.toFixed(1)) };
+  sessionMonitorCache = { dirMtimeMs, checkedAt: now, result };
+  return result;
 }
 
 // ---------------------------------------------------------------------------
@@ -776,6 +835,246 @@ function makeShapeNode({ key, lane, type = 'ellipse', x, y, w, h, label, scheme 
     }));
   }
   return { node: els[0], els };
+}
+
+// ---------------------------------------------------------------------------
+// Native /swarm War-Room Telemetry Projection (v7.0)
+// ---------------------------------------------------------------------------
+
+function extractChannelCount(detail, summary) {
+  const sources = [detail?.channels, summary?.channels];
+  for (const ch of sources) {
+    if (Array.isArray(ch)) return ch.length;
+    if (typeof ch === 'number' && Number.isFinite(ch)) return ch;
+    if (ch && typeof ch === 'object') return Object.keys(ch).length;
+  }
+  const countCandidates = [
+    detail?.counts?.channelCount,
+    detail?.channelCount,
+    summary?.channelCount,
+    detail?.counts?.threadCount,
+    summary?.threadCount,
+  ];
+  for (const n of countCandidates) {
+    if (n != null && Number.isFinite(Number(n)) && Number(n) >= 0) return Number(n);
+  }
+  return 0;
+}
+
+function formatTopAttention(attList, attCount) {
+  const items = Array.isArray(attList) ? attList : [];
+  const total = Math.max(items.length, Number(attCount || 0));
+  if (total <= 0) return null;
+  const top = items[0] || null;
+  if (!top) {
+    return { kind: 'attention', severity: 'amber', text: `ALERT · ${total} 项系统待关注` };
+  }
+  if (typeof top === 'string') {
+    const lower = top.toLowerCase();
+    const isCoral = /error|quota|fail|crash|fatal/.test(lower);
+    return { kind: isCoral ? 'error' : 'needs_you', severity: isCoral ? 'coral' : 'amber', text: shortTitle(top, 36) };
+  }
+  const rawKind = String(top.kind || top.type || top.category || top.code || 'attention').toLowerCase();
+  const kindLabel = rawKind === 'quota' ? 'QUOTA'
+    : rawKind === 'error' ? 'ERROR'
+    : rawKind === 'stuck' ? 'STUCK'
+    : (rawKind === 'needs_you' || rawKind === 'needs-you' || rawKind === 'needsyou') ? 'NEEDS_YOU'
+    : rawKind.toUpperCase().slice(0, 10);
+  const who = top.agent || top.member || top.name || '';
+  const msg = top.summary || top.message || top.title || top.text || top.reason || '';
+  const detailPart = [who, msg].filter(Boolean).join(': ');
+  const sevRaw = String(top.severity || top.level || '').toLowerCase();
+  const isCoral = rawKind === 'error' || rawKind === 'quota' || sevRaw === 'error' || sevRaw === 'critical' || sevRaw === 'high';
+  const suffix = total > 1 ? ` (+${total - 1})` : '';
+  const text = detailPart
+    ? `${kindLabel} · ${shortTitle(detailPart, 26)}${suffix}`
+    : `${kindLabel} · ${total} 项待处理告警`;
+  return { kind: rawKind, severity: isCoral ? 'coral' : 'amber', text };
+}
+
+function safeGetNativeSwarmDetail(id) {
+  if (!id || typeof swarmReader.getNativeSwarmDetail !== 'function') return null;
+  try {
+    const res = swarmReader.getNativeSwarmDetail(id);
+    return res && res.ok ? res : null;
+  } catch {
+    return null;
+  }
+}
+
+function resolveNativeSwarmWarRoom({ scope, targetId, graph }) {
+  const summaries = Array.isArray(graph?.nativeSwarms) ? graph.nativeSwarms : [];
+  let detail = null;
+  let summary = null;
+
+  if (scope === 'conversation') {
+    detail = safeGetNativeSwarmDetail(targetId);
+    if (!detail && targetId && summaries.length) {
+      summary = summaries.find((s) => s.swarmId === targetId || (Array.isArray(s.memberConvIds) && s.memberConvIds.includes(targetId))) || null;
+      if (summary?.swarmId) detail = safeGetNativeSwarmDetail(summary.swarmId);
+    } else if (detail && summaries.length) {
+      summary = summaries.find((s) => s.swarmId === detail.swarmId) || null;
+    }
+    if (!detail && !summary) return null;
+  } else {
+    if (!summaries.length) return null;
+    const ranked = [...summaries].sort((a, b) => {
+      const attA = Number(a.attentionCount || (Array.isArray(a.systemAttention) ? a.systemAttention.length : 0));
+      const attB = Number(b.attentionCount || (Array.isArray(b.systemAttention) ? b.systemAttention.length : 0));
+      if (attB !== attA) return attB - attA;
+      const wDiff = Number(b.workingCount || 0) - Number(a.workingCount || 0);
+      if (wDiff !== 0) return wDiff;
+      return String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+    });
+    summary = ranked[0];
+    detail = summary?.swarmId ? safeGetNativeSwarmDetail(summary.swarmId) : null;
+  }
+
+  const swarmId = detail?.swarmId || summary?.swarmId || targetId || '';
+  const title = detail?.title || summary?.goalTitle || summary?.title || `Swarm ${String(swarmId).slice(0, 8)}`;
+  const view = detail?.view || summary?.view || null;
+  const headline = String(view?.headline || view?.title || view?.summary || summary?.headline || title).trim() || title;
+  const goalLine = String(detail?.plan?.goal?.line || summary?.goalLine || '').trim();
+
+  const workingCount = Number(detail?.counts?.workingCount ?? summary?.workingCount ?? 0);
+  const waitingCount = Number(detail?.counts?.waitingCount ?? summary?.waitingCount ?? 0);
+  const killedCount = Number(detail?.counts?.killedCount ?? summary?.killedCount ?? 0);
+  const memberCount = Number(detail?.counts?.memberCount ?? summary?.memberCount ?? (workingCount + waitingCount + killedCount));
+  const postCount = Number(detail?.counts?.postCount ?? summary?.postCount ?? 0);
+  const channelCount = extractChannelCount(detail, summary);
+
+  const systemAttention = Array.isArray(detail?.systemAttention)
+    ? detail.systemAttention
+    : (Array.isArray(summary?.systemAttention) ? summary.systemAttention : []);
+  const attentionCount = Math.max(
+    systemAttention.length,
+    Number(detail?.attentionCount ?? detail?.counts?.attentionCount ?? summary?.attentionCount ?? 0),
+  );
+  const topAlert = formatTopAttention(systemAttention, attentionCount);
+
+  return {
+    swarmId,
+    title,
+    headline,
+    goalLine,
+    workingCount,
+    waitingCount,
+    killedCount,
+    memberCount,
+    channelCount,
+    postCount,
+    totalSwarms: scope === 'conversation' ? 1 : Math.max(1, summaries.length),
+    attentionCount,
+    systemAttention,
+    topAlert,
+  };
+}
+
+function makeNativeSwarmWarRoomCard({ key, lane, x, y, w = 520, h = 94, warRoom }) {
+  const grp = `grp_${shortHash(key, 8)}`;
+  const alert = warRoom.topAlert;
+  const alertScheme = alert ? (alert.severity === 'coral' ? PAL.rose : PAL.amber) : null;
+  const cardScheme = alertScheme || (warRoom.workingCount > 0 ? PAL.violet : PAL.blue);
+  const swarmBadge = warRoom.totalSwarms > 1 ? ` (1/${warRoom.totalSwarms})` : '';
+  const maxHeadChars = w >= 580 ? 36 : 25;
+  const els = [];
+
+  els.push(makeShadowRect({ key: `${key}:sh`, lane, parentKey: key, groupId: grp, x, y, w, h, dx: 4, dy: 4 }));
+  const rect = makeBaseEl({
+    id: `asc_swr_${shortHash(key, 10)}`,
+    type: 'rectangle', x, y, width: w, height: h,
+    strokeColor: cardScheme.stroke, backgroundColor: PAL.cardBg,
+    fillStyle: 'solid', strokeWidth: alert ? 2 : 1.7, roughness: 0,
+    link: warRoom.swarmId ? `conversation://${warRoom.swarmId}` : null,
+    groupIds: [grp],
+    customData: {
+      managedBy: MANAGED_BY,
+      schemaVer: SCHEMA_VER,
+      key,
+      lane,
+      kind: 'card',
+      cardTitle: `Native /swarm: ${shortTitle(warRoom.headline, 28)}`,
+    },
+  });
+  els.push(rect);
+
+  els.push(makeBaseEl({
+    id: `asc_swb_${shortHash(key, 10)}`,
+    type: 'rectangle', x: x + 1, y: y + 7, width: 6, height: h - 14,
+    strokeColor: 'transparent', backgroundColor: cardScheme.accent, fillStyle: 'solid',
+    strokeWidth: 0, roughness: 0, roundness: { type: 2 }, groupIds: [grp],
+    customData: { managedBy: MANAGED_BY, schemaVer: SCHEMA_VER, key: `${key}:bar`, lane, kind: 'accent-bar', parentKey: key },
+  }));
+
+  els.push(makePolygon({
+    key: `${key}:hex`, lane, parentKey: key, groupId: grp,
+    cx: x - 2, cy: y + h / 2, sides: 6, r: 10,
+    stroke: PAL.amber.stroke, bg: PAL.amber.bg, kind: 'hex',
+  }));
+
+  const dotScheme = alertScheme || (warRoom.workingCount > 0 ? PAL.green : PAL.slate);
+  els.push(makeBaseEl({
+    id: `asc_swd_${shortHash(key, 10)}`,
+    type: 'ellipse', x: x + w - 19, y: y + 12, width: 10, height: 10,
+    strokeColor: dotScheme.stroke, backgroundColor: dotScheme.accent, fillStyle: 'solid',
+    strokeWidth: 1, roughness: 0, groupIds: [grp],
+    customData: { managedBy: MANAGED_BY, schemaVer: SCHEMA_VER, key: `${key}:dot`, lane, kind: 'status-dot', parentKey: key },
+  }));
+
+  els.push(makeText({
+    key: `${key}:title`, lane, parentKey: key, groupId: grp,
+    x: x + 16, y: y + 9, w: w - 42, h: 20,
+    text: `NATIVE /SWARM${swarmBadge} · ${shortTitle(warRoom.headline, maxHeadChars)}`,
+    color: PAL.ink, fontSize: 12.5, fontFamily: 2, kind: 'card-text', lineHeight: 1.2,
+  }));
+
+  els.push(makeText({
+    key: `${key}:stats`, lane, parentKey: key, groupId: grp,
+    x: x + 16, y: y + 32, w: w - 32, h: 17,
+    text: `working ${warRoom.workingCount} · waiting ${warRoom.waitingCount} · killed ${warRoom.killedCount}  |  #${warRoom.channelCount} ch · ${warRoom.postCount} posts`,
+    color: PAL.muted, fontSize: 10.5, fontFamily: 3, kind: 'card-text', lineHeight: 1.15,
+  }));
+
+  const pillY = y + h - 36;
+  const pillH = 26;
+  if (alert && alertScheme) {
+    els.push(makeBaseEl({
+      id: `asc_swa_${shortHash(key, 10)}`,
+      type: 'rectangle', x: x + 16, y: pillY, width: w - 32, height: pillH,
+      strokeColor: alertScheme.stroke, backgroundColor: alertScheme.bg, fillStyle: 'solid',
+      strokeWidth: 1.4, roughness: 0, roundness: { type: 3 }, groupIds: [grp],
+      customData: { managedBy: MANAGED_BY, schemaVer: SCHEMA_VER, key: `${key}:alert_bg`, lane, kind: 'accent-bar', parentKey: key },
+    }));
+    els.push(makeBaseEl({
+      id: `asc_swad_${shortHash(key, 10)}`,
+      type: 'ellipse', x: x + 25, y: pillY + 8, width: 9, height: 9,
+      strokeColor: alertScheme.stroke, backgroundColor: alertScheme.accent, fillStyle: 'solid',
+      strokeWidth: 1, roughness: 0, groupIds: [grp],
+      customData: { managedBy: MANAGED_BY, schemaVer: SCHEMA_VER, key: `${key}:alert_dot`, lane, kind: 'status-dot', parentKey: key },
+    }));
+    els.push(makeText({
+      key: `${key}:alert_txt`, lane, parentKey: key, groupId: grp,
+      x: x + 40, y: pillY + 5, w: w - 64, h: 16,
+      text: `▲ ${alert.text}`,
+      color: alertScheme.stroke, fontSize: 10.5, fontFamily: 3, kind: 'card-text', lineHeight: 1.15,
+    }));
+  } else {
+    els.push(makeBaseEl({
+      id: `asc_swn_${shortHash(key, 10)}`,
+      type: 'rectangle', x: x + 16, y: pillY, width: w - 32, height: pillH,
+      strokeColor: PAL.green.stroke, backgroundColor: PAL.green.bg, fillStyle: 'solid',
+      strokeWidth: 1.1, roughness: 0, roundness: { type: 3 }, groupIds: [grp],
+      customData: { managedBy: MANAGED_BY, schemaVer: SCHEMA_VER, key: `${key}:nom_bg`, lane, kind: 'accent-bar', parentKey: key },
+    }));
+    els.push(makeText({
+      key: `${key}:nom_txt`, lane, parentKey: key, groupId: grp,
+      x: x + 26, y: pillY + 5, w: w - 52, h: 16,
+      text: `● WAR-ROOM NOMINAL · 0 alerts · ${shortTitle(warRoom.goalLine || warRoom.title, w >= 580 ? 34 : 24)}`,
+      color: PAL.green.stroke, fontSize: 10.5, fontFamily: 3, kind: 'card-text', lineHeight: 1.15,
+    }));
+  }
+
+  return { rect, els };
 }
 
 function makeInboxSection({ oc, x, y, w, h, commandQueue, beat }) {
@@ -1186,28 +1485,34 @@ export function buildBeatFrames(compiled) {
 // De-templated Session Long-Chain Storyboard Layout
 // ---------------------------------------------------------------------------
 
-function compileSessionStoryboard({ oc, files, session, ws, commandQueue }) {
+function compileSessionStoryboard({ oc, files, session, ws, commandQueue, warRoomSwarm = null }) {
   const generated = [];
   const nowStr = new Date().toLocaleTimeString('zh-CN', { hour12: false });
   const isSwarm = session.archetype === 'swarm_orchestration';
   const isResearch = session.archetype === 'architecture_research';
   const TOTAL_W = 1480;
 
-  // Beat 1: Hero Banner + Real Session KPIs + Embedded SVG Analytics
+  // Beat 1: Hero Banner + Real Session KPIs + Optional Native Swarm War-Room Card
   const archLabel = isSwarm ? 'SWARM ORCHESTRATION' : (isResearch ? 'ARCHITECTURE RESEARCH' : 'LONG-CHAIN ENGINEERING');
   generated.push(oc.stamp(makeText({
-    key: 'story_hero_title', lane: 'hero', x: 10, y: -260, w: 1120, h: 46,
-    text: `${shortTitle(session.title, 36)}`,
+    key: 'story_hero_title', lane: 'hero', x: 10, y: -260, w: warRoomSwarm ? 930 : 1120, h: 46,
+    text: `${shortTitle(session.title, warRoomSwarm ? 30 : 36)}`,
     color: PAL.ink, fontSize: 30, fontFamily: 1,
   }), 1));
   generated.push(oc.stamp(makeFreedrawSwoosh({
     key: 'story_swoosh', lane: 'hero', x: 12, y: -214, w: 680, color: isSwarm ? PAL.violet.accent : PAL.amber.accent,
   }), 1));
   generated.push(oc.stamp(makeText({
-    key: 'story_hero_sub', lane: 'hero', x: 14, y: -196, w: 1320, h: 20,
+    key: 'story_hero_sub', lane: 'hero', x: 14, y: -196, w: warRoomSwarm ? 930 : 1320, h: 20,
     text: `archetype: ${archLabel}   |   session: ${session.shortId}   |   turns: ${session.totalTurns}   |   steps: ${session.totalSteps}   |   heartbeat: ${nowStr}`,
     color: PAL.subtle, fontSize: 11.5, fontFamily: 3,
   }), 1));
+  if (warRoomSwarm) {
+    const wr = makeNativeSwarmWarRoomCard({
+      key: 'native_swarm_warroom', lane: 'hero', x: TOTAL_W - 514, y: -268, w: 514, h: 94, warRoom: warRoomSwarm,
+    });
+    generated.push(...oc.stampAll(wr.els, 1));
+  }
 
   const kpiW = Math.floor((TOTAL_W - 24 * 4) / 5);
   const kpis = [
@@ -1337,11 +1642,11 @@ function compileSessionStoryboard({ oc, files, session, ws, commandQueue }) {
       mRects.set(m.name, node.rect);
     });
     (sw.mentionEdges || []).slice(0, 10).forEach((me, i) => {
-      const sEl = mRects.get(me.from); const dEl = mRects.get(me.to);
+      const sEl = mRects.get(me.source || me.from); const dEl = mRects.get(me.target || me.to);
       if (sEl && dEl) {
         generated.push(...oc.stampAll(makeCurvedArrow({
           key: `sw_me:${i}`, lane: 'swarm', srcEl: sEl, dstEl: dEl,
-          color: PAL.violet.stroke, strokeWidth: 1.5, endArrowhead: 'arrow', label: `@${me.weight || 1}`,
+          color: PAL.violet.stroke, strokeWidth: 1.5, endArrowhead: 'arrow', label: `@${me.count || me.weight || 1}`,
         }), 6));
       }
     });
@@ -1466,14 +1771,14 @@ function compileSessionStoryboard({ oc, files, session, ws, commandQueue }) {
 // Global Atlas Layout (keeps strictly 5 native frames + embedded SVG charts)
 // ---------------------------------------------------------------------------
 
-function compileGlobalAtlas({ oc, files, graph, scoped, ws, monitor, spotlight, commandQueue }) {
+function compileGlobalAtlas({ oc, files, graph, scoped, ws, monitor, spotlight, commandQueue, warRoomSwarm = null }) {
   const generated = [];
   const ec = graph?.quotaOverview?.execCounts || {};
   const nowStr = new Date().toLocaleTimeString('zh-CN', { hour12: false });
   const F1_W = 1020; const F2_W = 480; const F3_W = 680; const GAP = 44;
   const TOTAL_W = F1_W + GAP + F2_W + GAP + F3_W;
 
-  // Beat 1: Hero + 5 KPI Cards
+  // Beat 1: Hero + Optional Native Swarm War-Room Telemetry Card + 5 KPI Cards
   generated.push(oc.stamp(makeText({
     key: 'hero_title', lane: 'hero', x: 10, y: -236, w: 980, h: 46,
     text: 'ANTIGRAVITY SWARM  ·  LIVE DEV WAR ROOM', color: PAL.ink, fontSize: 32, fontFamily: 1,
@@ -1484,6 +1789,12 @@ function compileGlobalAtlas({ oc, files, graph, scoped, ws, monitor, spotlight, 
     text: `scope: ${scoped.label}   |   spotlight: ${spotlight.shortId} (${spotlight.totalTurns} turns)   |   workspace: ${ws.valid ? ws.rootName : 'global'}   |   heartbeat: ${nowStr}`,
     color: PAL.subtle, fontSize: 12, fontFamily: 3,
   }), 1));
+  if (warRoomSwarm) {
+    const wr = makeNativeSwarmWarRoomCard({
+      key: 'native_swarm_warroom', lane: 'hero', x: TOTAL_W - 620, y: -244, w: 620, h: 96, warRoom: warRoomSwarm,
+    });
+    generated.push(...oc.stampAll(wr.els, 1));
+  }
 
   const kpiGap = 24; const kpiW = Math.floor((TOTAL_W - kpiGap * 4) / 5);
   const kpis = [
@@ -1628,6 +1939,30 @@ function compileGlobalAtlas({ oc, files, graph, scoped, ws, monitor, spotlight, 
 // Main Entrypoint
 // ---------------------------------------------------------------------------
 
+const compiledDocCache = new Map();
+const COMPILED_DOC_CACHE_MAX = 8;
+
+function buildCompiledDocKey({ graph, scope, conversationId, projectId, workspaceDir, existingMarkdown, commandQueue }) {
+  const graphSig = graph?.etag || `${graph?.syncedAt || ''}:${graph?.nodes?.length || 0}:${graph?.edges?.length || 0}`;
+  const swarmSig = typeof swarmReader.getSwarmQuickSignature === 'function' ? swarmReader.getSwarmQuickSignature() : '';
+  const wsDir = workspaceDir ? path.resolve(workspaceDir) : '';
+  const wsSig = wsDir
+    ? [
+        statSig(wsDir),
+        statSig(path.join(wsDir, '.git', 'HEAD')),
+        statSig(path.join(wsDir, '.git', 'logs', 'HEAD')),
+        statSig(path.join(wsDir, '.git', 'index')),
+      ].join(',')
+    : 'nows';
+  const existingSig = existingMarkdown ? `${existingMarkdown.length}:${shortHash(existingMarkdown, 12)}` : 'new';
+  const cmdSig = Array.isArray(commandQueue) && commandQueue.length
+    ? `${commandQueue.length}:${commandQueue.slice(0, 6).map((c) => `${c.commandId}:${c.status}`).join(',')}`
+    : '0';
+  let convDirMtime = 0;
+  try { convDirMtime = fs.statSync(CONVERSATIONS_DIR).mtimeMs; } catch { convDirMtime = 0; }
+  return `${scope}|${conversationId}|${projectId}|${wsDir}|${wsSig}|${graphSig}|${swarmSig}|${convDirMtime}|${existingSig}|${cmdSig}`;
+}
+
 export function compileExcalidrawDocument({
   graph,
   scope = 'global',
@@ -1637,6 +1972,14 @@ export function compileExcalidrawDocument({
   existingMarkdown = '',
   commandQueue = [],
 }) {
+  const cacheKey = buildCompiledDocKey({ graph, scope, conversationId, projectId, workspaceDir, existingMarkdown, commandQueue });
+  const cachedHit = compiledDocCache.get(cacheKey);
+  if (cachedHit) {
+    compiledDocCache.delete(cacheKey);
+    compiledDocCache.set(cacheKey, cachedHit);
+    return cachedHit;
+  }
+
   let parsedExisting = null;
   if (existingMarkdown) {
     const parsed = parseExistingExcalidrawMarkdown(existingMarkdown);
@@ -1651,14 +1994,17 @@ export function compileExcalidrawDocument({
   const files = { ...(parsedExisting?.files || {}) };
 
   let built;
+  let warRoomSwarm = null;
   if (scope === 'conversation') {
     const targetId = findBestStoryConversation(graph, scoped.focusNode?.id || conversationId, workspaceDir);
     const session = analyzeSession(targetId, { graph, maxTurns: 12 });
-    built = compileSessionStoryboard({ oc, files, session, ws, commandQueue });
+    warRoomSwarm = resolveNativeSwarmWarRoom({ scope: 'conversation', targetId, graph });
+    built = compileSessionStoryboard({ oc, files, session, ws, commandQueue, warRoomSwarm });
   } else {
     const spotlightId = findBestStoryConversation(graph, conversationId, workspaceDir);
     const spotlight = analyzeSession(spotlightId, { graph, maxTurns: 8 });
-    built = compileGlobalAtlas({ oc, files, graph, scoped, ws, monitor, spotlight, commandQueue });
+    warRoomSwarm = resolveNativeSwarmWarRoom({ scope, targetId: spotlightId, graph });
+    built = compileGlobalAtlas({ oc, files, graph, scoped, ws, monitor, spotlight, commandQueue, warRoomSwarm });
   }
 
   const existingEls = parsedExisting?.elements || [];
@@ -1679,7 +2025,7 @@ export function compileExcalidrawDocument({
   };
 
   const fileName = buildOutputFileName(scope, scoped.label, scoped.seed);
-  return {
+  const compiledResult = {
     ok: true,
     fileName,
     title: built.title,
@@ -1698,6 +2044,15 @@ export function compileExcalidrawDocument({
       gitDirtyCount: ws.gitStatus.length,
       moduleCount: built.moduleCount,
       monitoredSessionCount: built.monitoredSessionCount,
+      hasNativeSwarmWarRoom: Boolean(warRoomSwarm),
+      swarmAttentionCount: warRoomSwarm?.attentionCount || 0,
     },
   };
+  compiledDocCache.delete(cacheKey);
+  compiledDocCache.set(cacheKey, compiledResult);
+  if (compiledDocCache.size > COMPILED_DOC_CACHE_MAX) {
+    const oldest = compiledDocCache.keys().next().value;
+    if (oldest !== undefined) compiledDocCache.delete(oldest);
+  }
+  return compiledResult;
 }

@@ -506,9 +506,15 @@ server.tool(
 server.tool(
   'app_get_graph',
   '刷新画布完整图谱、额度统计与执行状态。',
-  { forceRefresh: z.boolean().optional() },
+  { forceRefresh: z.boolean().optional(), etag: z.string().optional() },
   async (args) => {
-    const graph = await buildGraphPayload(store, { forceRefresh: Boolean(args?.forceRefresh) });
+    const graph = await buildGraphPayload(store, {
+      forceRefresh: Boolean(args?.forceRefresh),
+      ifNoneMatch: args?.etag || '',
+    });
+    if (graph.unchanged) {
+      return { content: [{ type: 'text', text: 'unchanged' }], structuredContent: graph };
+    }
     return { content: [{ type: 'text', text: `graph:${graph.stats.nodeCount}` }], structuredContent: graph };
   }
 );
@@ -517,11 +523,11 @@ setToolMeta('app_get_graph', { ui: { visibility: ['app'] } });
 server.tool(
   'app_get_swarm_detail',
   '读取指定原生 /swarm 蜂群的完整总览、留言板、成员名册与 @mention 通信边。',
-  { swarmId: z.string().min(4) },
+  { swarmId: z.string().min(4), etag: z.string().optional() },
   async (args) => {
-    const det = getNativeSwarmDetail(args.swarmId);
+    const det = getNativeSwarmDetail(args.swarmId, { etag: args?.etag || '' });
     return det.ok
-      ? { content: [{ type: 'text', text: det.title }], structuredContent: det }
+      ? { content: [{ type: 'text', text: det.unchanged ? 'unchanged' : det.title }], structuredContent: det }
       : { isError: true, content: [{ type: 'text', text: det.error }], structuredContent: det };
   }
 );

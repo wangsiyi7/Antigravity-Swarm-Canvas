@@ -1,7 +1,8 @@
-// Zero-dependency Antigravity session long-chain semantic analyzer (v6.0)
+// Zero-dependency Antigravity session long-chain semantic analyzer (v7.0)
 // Parses ~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl safely
 // to extract real multi-turn conversation chains, file dependency clusters,
 // error->fix causal loops, model/token/tool telemetry, and automatic narrative archetype.
+// v7.0: File-fingerprint LRU cache (cap 64) keyed on transcript (ino:size:mtimeMs) & brain mtimeMs.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -13,6 +14,61 @@ const BRAIN_DIR = path.join(HOME, '.gemini', 'antigravity', 'brain');
 const MAX_FULL_READ_BYTES = 4 * 1024 * 1024;
 const HEAD_SLICE_BYTES = 1.5 * 1024 * 1024;
 const TAIL_SLICE_BYTES = 2.0 * 1024 * 1024;
+const SESSION_ANALYSIS_CACHE_MAX = 64;
+const sessionAnalysisCache = new Map();
+
+function statTranscriptFingerprint(fp) {
+  if (!fp) return '0';
+  try {
+    const st = fs.statSync(fp);
+    return `${st.ino}:${st.size}:${st.mtimeMs}`;
+  } catch {
+    return '0';
+  }
+}
+
+function statDirMtime(fp) {
+  if (!fp) return '0';
+  try {
+    return String(fs.statSync(fp).mtimeMs);
+  } catch {
+    return '0';
+  }
+}
+
+function statSwarmFingerprint(fullId) {
+  const swarmDir = path.join(BRAIN_DIR, fullId, '.system_generated', 'swarm');
+  const dirMtime = statDirMtime(swarmDir);
+  if (dirMtime === '0') return '0';
+  return [
+    dirMtime,
+    statTranscriptFingerprint(path.join(swarmDir, 'board.jsonl')),
+    statDirMtime(path.join(swarmDir, 'members.json')),
+    statDirMtime(path.join(swarmDir, 'plan.json')),
+    statDirMtime(path.join(swarmDir, 'view.json')),
+  ].join(':');
+}
+
+function serializeAnalysisOpts(opts) {
+  if (!opts || typeof opts !== 'object') return '{}';
+  if (!Object.prototype.hasOwnProperty.call(opts, 'graph')) {
+    return JSON.stringify(opts);
+  }
+  const scalarOpts = {};
+  for (const [k, v] of Object.entries(opts)) {
+    if (k !== 'graph') scalarOpts[k] = v;
+  }
+  return JSON.stringify(scalarOpts);
+}
+
+function setSessionAnalysisCache(slotKey, fingerprint, value) {
+  sessionAnalysisCache.delete(slotKey);
+  sessionAnalysisCache.set(slotKey, { key: fingerprint, value });
+  if (sessionAnalysisCache.size > SESSION_ANALYSIS_CACHE_MAX) {
+    const oldest = sessionAnalysisCache.keys().next().value;
+    if (oldest !== undefined) sessionAnalysisCache.delete(oldest);
+  }
+}
 
 function cleanUserText(raw) {
   let s = String(raw || '');
@@ -129,7 +185,8 @@ export function findBestStoryConversation(graph, preferredConvId = '', workspace
   return best.id;
 }
 
-export function analyzeSession(conversationId, { graph = null, maxTurns = 12 } = {}) {
+export function analyzeSessionTranscript(conversationId, opts = {}) {
+  const { graph = null, maxTurns = 12 } = opts || {};
   const empty = {
     ok: false,
     conversationId: conversationId || '',
@@ -150,25 +207,15 @@ export function analyzeSession(conversationId, { graph = null, maxTurns = 12 } =
   };
   if (!conversationId) return empty;
 
-  const fp = findTranscriptFile(conversationId);
   const nodeMeta = (graph?.nodes || []).find((n) => n.id === conversationId || n.id.startsWith(conversationId)) || null;
   const fullId = nodeMeta?.id || conversationId;
-  const swarmRes = getNativeSwarmDetail(fullId);
-  const swarm = swarmRes?.ok ? swarmRes : null;
-
-  // Artifacts in brain/<id>
-  const artifacts = [];
   const brainDir = path.join(BRAIN_DIR, fullId);
-  try {
-    if (fs.existsSync(brainDir)) {
-      for (const name of ['task.md', 'implementation_plan.md', 'walkthrough.md', 'BRIEFING.md']) {
-        const af = path.join(brainDir, name);
-        if (fs.existsSync(af)) artifacts.push({ name, path: af });
-      }
-    }
-  } catch { /* ignore */ }
+  const transcriptPath = path.join(brainDir, '.system_generated', 'logs', 'transcript.jsonl');
+  const trSig = statTranscriptFingerprint(transcriptPath);
+  const brainMtime = statDirMtime(brainDir);
+  const swarmSig = statSwarmFingerprint(fullId);
 
-  // Linked conversations from graph edges
+  // Linked conversations from graph edges (lightweight in-memory scan)
   const linkedNodes = [];
   if (graph?.edges && graph?.nodes) {
     const byId = new Map(graph.nodes.map((n) => [n.id, n]));
@@ -190,8 +237,36 @@ export function analyzeSession(conversationId, { graph = null, maxTurns = 12 } =
     }
   }
 
+  const optsKey = serializeAnalysisOpts(opts);
+  const graphSig = graph
+    ? `${nodeMeta?.title || ''}|${nodeMeta?.childCount || 0}|${linkedNodes.slice(0, 8).map((l) => `${l.id}:${l.direction}:${l.edgeType}`).join(',')}`
+    : '';
+  const fingerprint = `${conversationId}|${trSig}|${brainMtime}|${optsKey}|${swarmSig}|${graphSig}`;
+  const slotKey = `${fullId}|${optsKey}`;
+  const cached = sessionAnalysisCache.get(slotKey);
+  if (cached && cached.key === fingerprint) {
+    sessionAnalysisCache.delete(slotKey);
+    sessionAnalysisCache.set(slotKey, cached);
+    return cached.value;
+  }
+
+  const fp = trSig !== '0' ? transcriptPath : '';
+  const swarmRes = getNativeSwarmDetail(fullId);
+  const swarm = swarmRes?.ok ? swarmRes : null;
+
+  // Artifacts in brain/<id>
+  const artifacts = [];
+  try {
+    if (brainMtime !== '0') {
+      for (const name of ['task.md', 'implementation_plan.md', 'walkthrough.md', 'BRIEFING.md']) {
+        const af = path.join(brainDir, name);
+        if (fs.existsSync(af)) artifacts.push({ name, path: af });
+      }
+    }
+  } catch { /* ignore */ }
+
   if (!fp) {
-    return {
+    const noTranscriptRes = {
       ...empty,
       ok: Boolean(nodeMeta || swarm),
       conversationId: fullId,
@@ -201,6 +276,8 @@ export function analyzeSession(conversationId, { graph = null, maxTurns = 12 } =
       artifacts,
       dependencies: { swarm, linkedNodes: linkedNodes.slice(0, 8) },
     };
+    setSessionAnalysisCache(slotKey, fingerprint, noTranscriptRes);
+    return noTranscriptRes;
   }
 
   const { lines, truncated, totalBytes } = readTranscriptLinesBounded(fp);
@@ -440,7 +517,7 @@ export function analyzeSession(conversationId, { graph = null, maxTurns = 12 } =
     errors: t.errorCount,
   }));
 
-  return {
+  const result = {
     ok: true,
     conversationId: fullId,
     shortId: fullId.slice(0, 8),
@@ -471,4 +548,8 @@ export function analyzeSession(conversationId, { graph = null, maxTurns = 12 } =
     truncated,
     transcriptBytes: totalBytes,
   };
+  setSessionAnalysisCache(slotKey, fingerprint, result);
+  return result;
 }
+
+export const analyzeSession = analyzeSessionTranscript;

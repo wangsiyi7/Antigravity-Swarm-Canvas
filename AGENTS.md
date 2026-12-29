@@ -10,14 +10,14 @@ This repository implements **Antigravity Swarm Canvas** (`antigravity-swarm-canv
 ├── canvas.config.example.json  # DIY template (tiers, domains, keywords, defaults, paths, adapters)
 ├── .env.example                # Optional environment variable overrides
 ├── assets/logo.svg             # Vector logo
-├── dist/app.html               # Single-file bundled MCP App UI (strictly < 600 KiB)
+├── dist/app.html               # Zero-dep single-file bundled MCP App UI (~294 KiB, < 600 KiB cap)
 ├── server/
-│   ├── index.mjs               # MCP server (10 tools total: 3 model-visible, 7 app-only)
-│   ├── graph-engine.mjs        # Graph builder, LS RPC / SQLite+Catalog merge, A2A & steward logic
+│   ├── index.mjs               # MCP server (10 tools total: 3 model-visible, 7 app-only; ETag support)
+│   ├── graph-engine.mjs        # 100x Delta graph builder (ETag < 2ms, SWR LS circuit breaker, persistent SQLite + hybrid FTS, 96KB EOF tail)
 │   ├── ls-bridge.mjs           # Auditable CLI bridge for Agent terminals (injects LS env vars)
-│   ├── swarm-reader.mjs        # Read-only reader for native /swarm board/members/plan directories
-│   ├── session-analyzer.mjs    # Zero-dep bounded transcript.jsonl long-chain & file co-edit analyzer
-│   ├── excalidraw-compiler.mjs # Zero-dep v6.0 semantic storyboard, embedded SVG charts, groupIds & beats
+│   ├── swarm-reader.mjs        # Official @[plugin:swarm] parity reader (O(delta) 64B anchor, #channel/@prefix, view.json, systemAttention)
+│   ├── session-analyzer.mjs    # Zero-dep fingerprint-cached transcript.jsonl long-chain & file co-edit analyzer
+│   ├── excalidraw-compiler.mjs # Zero-dep v7.0 semantic storyboard (.git mtime cache, Native Swarm War-Room card, embedded SVGs, beats)
 │   ├── excalidraw-mirror.mjs   # 5-source watcher, animate-draw streamer, script installer & cmd queue
 │   └── excalidraw-scripts/     # Official ExcalidrawAutomate Live Draw script template
 │   ├── config-loader.mjs       # DIY config resolver (env -> dataDir -> pluginRoot -> defaults)
@@ -26,13 +26,15 @@ This repository implements **Antigravity Swarm Canvas** (`antigravity-swarm-canv
 │       ├── codex-stub.mjs      # Read-only OpenAI Codex CLI rollout JSONL adapter scaffold
 │       └── claude-code-stub.mjs# Read-only Anthropic Claude Code branching JSONL adapter scaffold
 ├── web/
-│   ├── index.html              # Single-file UI shell (Excalidraw toolbar, dialogs, context menu)
-│   ├── styles.css              # OKLCH 3-tier design tokens & frosted deep-space styling
-│   ├── app.js                  # Canvas controller, undo/redo, sticky notes, host bridge
+│   ├── index.html              # Single-file UI shell (Excalidraw toolbar, dialogs, GIF replay controls)
+│   ├── styles.css              # OKLCH 3-tier design tokens, ShimmerText, offscreen culling & frosted deep-space styling
+│   ├── mcp-client.js           # Zero-dependency SEP-1865 JSON-RPC postMessage MCP App client (0 Zod)
+│   ├── gif-encoder.js          # Zero-dependency animated GIF89a encoder (exact/median-cut palette + delta crop)
+│   ├── app.js                  # 60fps Keyed DOM canvas controller, ETag polling, undo/redo, sticky notes, GIF export
 │   ├── layout.js               # 6 zero-overlap layout modes + deterministic 2-phase resolver
 │   ├── starfield.js            # Zero-dep procedural 3D spiral galaxy & horizon Canvas2D engine
-│   ├── bee-sprites.js          # Pixel-art bee sprites for native /swarm nodes
-│   └── swarm-board.js          # 4-tab native Swarm Board dialog (Overview/Graph/Board/Members)
+│   ├── bee-sprites.js          # 22x18 3D normal-lit pixel-art bee offscreen Canvas2D sprite cache
+│   └── swarm-board.js          # Official-parity 4-tab Swarm Board (view.json, #channel, #seq jump, ShimmerText, GIF export)
 ├── scripts/
 │   ├── build.mjs               # esbuild IIFE bundler -> dist/app.html
 │   ├── deploy-plugin.mjs       # Deploys plugin to ~/.gemini/config/plugins/ & runs smoke test

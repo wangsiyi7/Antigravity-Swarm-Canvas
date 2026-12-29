@@ -7,6 +7,14 @@ const HUE_PRESETS = {
 };
 const PALETTE_HUES = [12, 150, 262, 330, 196, 228, 96, 28, 290, 175, 350, 60];
 const spriteCache = new Map();
+const canvasCache = new Map();
+const TROUBLE_KINDS = new Set(['error', 'quota', 'stuck']);
+
+function normalizeBeeState(state) {
+  if (state === 'working' || state === 'running' || state === 'hot') return 'working';
+  if (state === 'archived' || state === 'parked' || state === 'killed' || state === 'stopped') return 'asleep';
+  return 'idle';
+}
 
 function hashStr(s) {
   let h = 7;
@@ -54,16 +62,17 @@ export function getBeeHueColor(name) {
   return hsl2hex(hueOf(name), 78, 60);
 }
 
-export function getBeeDataUrl(name, state = 'waiting', frame = 0) {
-  const normState = (state === 'working' || state === 'running' || state === 'hot')
-    ? 'working'
-    : (state === 'archived' || state === 'parked' || state === 'killed' || state === 'stopped')
-      ? 'asleep'
-      : 'idle';
+export function snapDpr(px) {
+  const dpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
+  return Math.round(px * dpr) / dpr;
+}
+
+export function getBeeCanvas(name, state = 'waiting', frame = 0) {
+  const normState = normalizeBeeState(state);
   const key = `${name}\0${normState}\0${frame ? 1 : 0}`;
-  const cached = spriteCache.get(key);
+  const cached = canvasCache.get(key);
   if (cached) return cached;
-  if (spriteCache.size > 512) spriteCache.clear();
+  if (canvasCache.size > 512) canvasCache.clear();
 
   const W = 22;
   const H = 18;
@@ -177,18 +186,36 @@ export function getBeeDataUrl(name, state = 'waiting', frame = 0) {
     [[0, 0], [1, 0], [2, 0], [3, 0], [2, 1], [1, 2], [0, 3], [1, 3], [2, 3], [3, 3]].forEach(([x, y]) => P(x, y, '#94A3B8'));
   }
 
-  const url = cv.toDataURL();
+  canvasCache.set(key, cv);
+  return cv;
+}
+
+export function getBeeDataUrl(name, state = 'waiting', frame = 0) {
+  const normState = normalizeBeeState(state);
+  const key = `${name}\0${normState}\0${frame ? 1 : 0}`;
+  const cached = spriteCache.get(key);
+  if (cached) return cached;
+  if (spriteCache.size > 512) spriteCache.clear();
+
+  const url = getBeeCanvas(name, state, frame).toDataURL();
   spriteCache.set(key, url);
   return url;
 }
 
-export function renderBeeBadgeHtml(name, state = 'waiting', width = 22) {
+export function renderBeeBadgeHtml(name, state = 'waiting', width = 22, trouble = '') {
   const height = Math.round((width * 18) / 22);
   const isWorking = state === 'working' || state === 'running' || state === 'hot';
   const u0 = getBeeDataUrl(name, state, 0);
+  const rawTrouble = trouble ? String(trouble) : '';
+  const safeTrouble = TROUBLE_KINDS.has(rawTrouble)
+    ? rawTrouble
+    : rawTrouble.replace(/[^a-z0-9_-]/gi, '');
+  const troubleHtml = safeTrouble
+    ? `<i class="bee-trouble is-${safeTrouble}" aria-hidden="true"></i>`
+    : '';
   if (!isWorking) {
-    return `<span class="bee-sprite" style="width:${width}px;height:${height}px"><img src="${u0}" alt="" width="${width}" height="${height}" /></span>`;
+    return `<span class="bee-sprite" style="width:${width}px;height:${height}px"><img src="${u0}" alt="" width="${width}" height="${height}" />${troubleHtml}</span>`;
   }
   const u1 = getBeeDataUrl(name, state, 1);
-  return `<span class="bee-sprite is-working" style="width:${width}px;height:${height}px"><img class="bf0" src="${u0}" alt="" width="${width}" height="${height}" /><img class="bf1" src="${u1}" alt="" width="${width}" height="${height}" /></span>`;
+  return `<span class="bee-sprite is-working" style="width:${width}px;height:${height}px"><img class="bf0" src="${u0}" alt="" width="${width}" height="${height}" /><img class="bf1" src="${u1}" alt="" width="${width}" height="${height}" />${troubleHtml}</span>`;
 }

@@ -5,6 +5,8 @@ import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { computeLayout, checkLayoutOverlaps } from '../web/layout.js';
 import { compressToBase64, parseExistingExcalidrawMarkdown } from '../server/excalidraw-compiler.mjs';
+import { parseSwarmMentions } from '../server/swarm-reader.mjs';
+import { encodeAnimatedGif } from '../web/gif-encoder.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
@@ -85,14 +87,28 @@ async function run() {
     const item = resRead.contents?.[0];
     assert(item?.mimeType === 'text/html;profile=mcp-app', `bad MIME: ${item?.mimeType}`);
     const htmlBytes = Buffer.byteLength(item.text, 'utf8');
-    assert(htmlBytes > 10000 && htmlBytes < 600 * 1024, `app.html bad size: ${htmlBytes}`);
+    assert(htmlBytes > 10000 && htmlBytes < 320 * 1024, `app.html bad size (v7.0 zero-Zod target <320 KiB): ${htmlBytes}`);
     assert(!item.text.includes('/*__INLINE_JS__*/') && !item.text.includes('/*__INLINE_CSS__*/'), 'unreplaced bundle markers');
-    for (const reqId of ['tool-dock', 'marquee-box', 'guides-layer', 'dlg-cmd', 'swarm-pulse-btn', 'starfield-canvas', 'dlg-overview', 'dlg-steward', 'exec-hud', 'sky-popover', 'dlg-swarm-board', 'replay-bar', 'btn-native-swarms', 'sb-graph-svg', 'chk-follow-light', 'btn-new-session', 'ctx-menu', 'notes-layer', 'dlg-shortcuts', 'btn-redo', 'btn-tool-lock', 'btn-excal-mirror', 'dlg-excalidraw', 'excal-inbox-list', 'excal-auto-send-chk', 'btn-excal-animate']) {
+    for (const reqId of ['tool-dock', 'marquee-box', 'guides-layer', 'dlg-cmd', 'swarm-pulse-btn', 'starfield-canvas', 'dlg-overview', 'dlg-steward', 'exec-hud', 'sky-popover', 'dlg-swarm-board', 'replay-bar', 'btn-native-swarms', 'sb-graph-svg', 'chk-follow-light', 'btn-new-session', 'ctx-menu', 'notes-layer', 'dlg-shortcuts', 'btn-redo', 'btn-tool-lock', 'btn-excal-mirror', 'dlg-excalidraw', 'excal-inbox-list', 'excal-auto-send-chk', 'btn-excal-animate', 'cv-rp-gif', 'sb-export-gif']) {
       assert(item.text.includes(`id="${reqId}"`), `missing UI component id="${reqId}"`);
     }
     assert(item.text.includes('data-tool="hand"') && item.text.includes('data-tool="create"') && item.text.includes('data-tool="note"') && item.text.includes('data-spawn-mode="blank"'), 'missing v4.0 Excalidraw tools / blank session UI');
     assert(item.text.includes('data-sky="nebulapkm_void"') && item.text.includes('data-intensity="cinematic"') && item.text.includes('data-galaxy="spiral"') && item.text.includes('data-galaxy="horizon"'), 'missing v3.2 nebulapkm_void / galaxyMode UI');
-    console.log('[OK] resources/read: %s (%d bytes, all v4.0 UI ids verified)', item.mimeType, htmlBytes);
+    console.log('[OK] resources/read: %s (%d bytes / %s KiB, zero-Zod v7.0 UI ids verified)', item.mimeType, htmlBytes, (htmlBytes / 1024).toFixed(2));
+
+    // v7.0 GIF89a zero-dep encoder + Official Swarm channel/sharded-prefix mention checks
+    const gf1 = new Uint8ClampedArray(16 * 16 * 4);
+    const gf2 = new Uint8ClampedArray(16 * 16 * 4);
+    for (let i = 0; i < 16 * 16; i++) {
+      gf1[i * 4] = 11; gf1[i * 4 + 1] = 17; gf1[i * 4 + 2] = 32; gf1[i * 4 + 3] = 255;
+      gf2[i * 4] = 11; gf2[i * 4 + 1] = 17; gf2[i * 4 + 2] = 32; gf2[i * 4 + 3] = 255;
+    }
+    gf2[(4 * 16 + 4) * 4] = 251; gf2[(4 * 16 + 4) * 4 + 1] = 191; gf2[(4 * 16 + 4) * 4 + 2] = 36;
+    const gifBytes = encodeAnimatedGif({ width: 16, height: 16, frames: [{ rgba: gf1, delayMs: 180 }, { rgba: gf2, delayMs: 180 }] });
+    assert(Buffer.from(gifBytes.slice(0, 6)).toString('ascii') === 'GIF89a' && gifBytes[gifBytes.length - 1] === 0x3B, 'GIF89a header/trailer invalid');
+    const swMention = parseSwarmMentions('Ping @worker and @#ops see #12 and #4', ['coordinator', 'worker-1', 'worker-2', 'auditor'], new Map([['ops', new Set(['auditor'])]]));
+    assert(swMention.mentions.includes('worker-1') && swMention.mentions.includes('worker-2') && swMention.mentions.includes('auditor') && swMention.refs.includes(12), `parseSwarmMentions failed: ${JSON.stringify(swMention)}`);
+    console.log('[OK] v7.0 zero-dep GIF89a (%d bytes) + Swarm sharded prefix/@#channel/#seq parser passed', gifBytes.length);
 
     const t0 = Date.now();
     const gRes = await rpc('tools/call', { name: 'canvas_graph_read', arguments: { action: 'full_graph' } });
@@ -106,22 +122,36 @@ async function run() {
     assert(Array.isArray(g.nativeSwarms), 'missing nativeSwarms array');
     assert(typeof g.nodes[0].costScore === 'number' && g.nodes[0].costTier && g.nodes[0].execSpace, 'missing node cost/execSpace fields');
     assert(graphBytes < 512 * 1024, `graph payload too large: ${graphBytes} bytes`);
-    console.log('[OK] full_graph (%dms, %d bytes, source=%s, diskMB=%s, nativeSwarms=%d): %s', elapsed, graphBytes, g.dataSource, g.stats.totalDiskMB, g.nativeSwarms.length, JSON.stringify(g.stats));
+    assert(typeof g.etag === 'string' && g.etag.startsWith('g7_'), `missing v7.0 graph etag: ${g.etag}`);
+    console.log('[OK] full_graph (%dms, %d bytes, etag=%s, source=%s, diskMB=%s, nativeSwarms=%d): %s', elapsed, graphBytes, g.etag, g.dataSource, g.stats.totalDiskMB, g.nativeSwarms.length, JSON.stringify(g.stats));
+
+    // v7.0 ETag 100x short-circuit check
+    const tEtag0 = performance.now();
+    const gHit = (await rpc('tools/call', { name: 'app_get_graph', arguments: { etag: g.etag } })).structuredContent;
+    const etagHitMs = +(performance.now() - tEtag0).toFixed(2);
+    assert(gHit?.unchanged === true && gHit.etag === g.etag && etagHitMs < 40, `ETag short-circuit failed: ms=${etagHitMs}, res=${JSON.stringify(gHit)}`);
+    console.log('[OK] v7.0 app_get_graph ETag short-circuit passed (%sms, unchanged=true)', etagHitMs);
 
     if (g.nativeSwarms.length > 0) {
       const swId = g.nativeSwarms[0].swarmId;
       const swRes = await rpc('tools/call', { name: 'app_get_swarm_detail', arguments: { swarmId: swId } });
       const sw = swRes.structuredContent;
-      assert(sw?.ok === true && sw.members?.length >= 2 && Array.isArray(sw.posts) && Array.isArray(sw.mentionEdges), 'app_get_swarm_detail failed');
-      console.log('[OK] app_get_swarm_detail (%s): title="%s", members=%d, posts=%d, mentionEdges=%d', swId.slice(0, 8), sw.title, sw.members.length, sw.posts.length, sw.mentionEdges.length);
+      assert(sw?.ok === true && sw.members?.length >= 2 && Array.isArray(sw.posts) && Array.isArray(sw.mentionEdges) && typeof sw.etag === 'string' && Array.isArray(sw.channels) && Array.isArray(sw.systemAttention), 'app_get_swarm_detail failed');
+      const tSwHit0 = performance.now();
+      const swHit = (await rpc('tools/call', { name: 'app_get_swarm_detail', arguments: { swarmId: swId, etag: sw.etag } })).structuredContent;
+      const swHitMs = +(performance.now() - tSwHit0).toFixed(2);
+      assert(swHit?.ok === true && swHit.unchanged === true && swHit.etag === sw.etag, 'app_get_swarm_detail ETag hit failed');
+      console.log('[OK] app_get_swarm_detail (%s): title="%s", members=%d, posts=%d, channels=%d, attn=%d, etagHit=%sms', swId.slice(0, 8), sw.title, sw.members.length, sw.posts.length, sw.channels.length, sw.systemAttention.length, swHitMs);
     }
 
-    // Node detail check
+    // Node detail check (fast path via graph cache + 96KB EOF tail)
     const sampleNode = g.nodes.find((n) => n.childCount > 0) || g.nodes[0];
+    const tDet0 = performance.now();
     const dRes = await rpc('tools/call', { name: 'app_get_node_detail', arguments: { conversationId: sampleNode.id } });
+    const detMs = +(performance.now() - tDet0).toFixed(2);
     assert(dRes.structuredContent?.ok === true, 'app_get_node_detail failed');
     assert(dRes.structuredContent.agentCard?.id === sampleNode.id, 'detail id mismatch');
-    console.log('[OK] app_get_node_detail (%s): excerpts=%d, artifacts=%d, children=%d', sampleNode.shortId, dRes.structuredContent.excerpts.length, dRes.structuredContent.artifacts.length, dRes.structuredContent.children.length);
+    console.log('[OK] app_get_node_detail (%s, %sms): excerpts=%d, artifacts=%d, children=%d', sampleNode.shortId, detMs, dRes.structuredContent.excerpts.length, dRes.structuredContent.artifacts.length, dRes.structuredContent.children.length);
 
     // Context bundle check
     const bRes = await rpc('tools/call', { name: 'canvas_graph_read', arguments: { action: 'context_bundle', nodeIds: [g.nodes[0].id, g.nodes[1].id] } });
@@ -134,7 +164,9 @@ async function run() {
     let eCreate = await rpc('tools/call', { name: 'app_manage_edge', arguments: { action: 'upsert', source: eSrc, target: eDst, type: 'feeds_context', label: 'smoke-test' } });
     assert(eCreate.structuredContent?.ok === true, 'edge upsert failed');
     let edgeId = eCreate.structuredContent.edge.id;
-    let g2 = (await rpc('tools/call', { name: 'app_get_graph', arguments: {} })).structuredContent;
+    // Verify mutation invalidates ETag immediately
+    let g2 = (await rpc('tools/call', { name: 'app_get_graph', arguments: { etag: g.etag } })).structuredContent;
+    assert(g2.unchanged !== true && g2.etag !== g.etag, 'edge upsert failed to invalidate graph ETag');
     if (!g2.edges.some((e) => e.id === edgeId) && g2.dataSource !== g.dataSource && g2.nodes?.length >= 2) {
       await rpc('tools/call', { name: 'app_manage_edge', arguments: { action: 'delete', edgeId, origin: 'manual' } });
       eSrc = g2.nodes[0].id;
@@ -268,13 +300,22 @@ async function run() {
     assert(stRes.structuredContent?.ok === true && stRes.structuredContent.dryRun === true && stRes.structuredContent.promptPreview?.length > 40, 'dispatch_steward dryRun failed');
     console.log('[OK] dispatch_steward dryRun: task=%s, model=%s, targets=%d', stRes.structuredContent.taskType, stRes.structuredContent.model, stRes.structuredContent.targetNodeCount);
 
-    // Zone reassign check
-    const zTarget = g.zones.find((z) => z.id !== g.nodes[0].zoneId)?.id;
+    // Zone reassign check (handle background SWR sqlite-fallback -> live-ls switch)
+    let zNode = g.nodes[0];
+    let zTarget = g.zones.find((z) => z.id !== zNode.zoneId)?.id;
     assert(zTarget, 'need a second zone');
-    const zRes = await rpc('tools/call', { name: 'app_reassign_zone', arguments: { conversationId: g.nodes[0].id, zoneId: zTarget } });
+    let zRes = await rpc('tools/call', { name: 'app_reassign_zone', arguments: { conversationId: zNode.id, zoneId: zTarget } });
     assert(zRes.structuredContent?.ok === true, 'app_reassign_zone failed');
-    const g4 = (await rpc('tools/call', { name: 'app_get_graph', arguments: {} })).structuredContent;
-    assert(g4.nodes.find((n) => n.id === g.nodes[0].id)?.zoneId === zTarget, 'zone override not persisted');
+    let g4 = (await rpc('tools/call', { name: 'app_get_graph', arguments: {} })).structuredContent;
+    if (!g4.nodes.some((n) => n.id === zNode.id) && g4.dataSource !== g.dataSource && g4.nodes?.length >= 1) {
+      zNode = g4.nodes[0];
+      zTarget = g4.zones.find((z) => z.id !== zNode.zoneId)?.id;
+      assert(zTarget, 'need a second zone after SWR switch');
+      zRes = await rpc('tools/call', { name: 'app_reassign_zone', arguments: { conversationId: zNode.id, zoneId: zTarget } });
+      assert(zRes.structuredContent?.ok === true, 'app_reassign_zone retry failed');
+      g4 = (await rpc('tools/call', { name: 'app_get_graph', arguments: {} })).structuredContent;
+    }
+    assert(g4.nodes.find((n) => n.id === zNode.id)?.zoneId === zTarget, 'zone override not persisted');
     console.log('[OK] app_reassign_zone persistence passed');
 
     // Verify bridgeScriptPath exists and test ls-bridge.mjs directly (with official LS env vars)
@@ -363,6 +404,21 @@ async function run() {
     const checkMoved = parsedDoc2.elements.find((e) => e.id === movedCard.id);
     assert(checkMoved && checkMoved.x === savedMovedX, 'user-moved managed card position lost!');
     console.log('[OK] excalidraw v5.1 (5 frames + LZ-String + bidirectional cmd + receipt + non-destructive merge) passed');
+
+    const tEx2 = performance.now();
+    const ex2 = await rpc('tools/call', {
+      name: 'app_a2a_action',
+      arguments: { action: 'excalidraw_export', targetDir: excalDir, scope: 'global', workspaceDir: rootDir },
+    });
+    const ex2Ms = +(performance.now() - tEx2).toFixed(2);
+    const tEx3 = performance.now();
+    const ex3 = await rpc('tools/call', {
+      name: 'app_a2a_action',
+      arguments: { action: 'excalidraw_export', targetDir: excalDir, scope: 'global', workspaceDir: rootDir },
+    });
+    const ex3Ms = +(performance.now() - tEx3).toFixed(2);
+    assert(ex2.structuredContent?.ok === true && ex3.structuredContent?.ok === true, 'cached excalidraw_export failed');
+    console.log('[OK] excalidraw v7.0 workspace cache passed (1st=%sms -> 2nd cached=%sms)', ex2Ms, ex3Ms);
 
     // Verify conversation-scoped de-templated storyboard + animate-draw keeping user elements
     const convSample = g.nodes.find((n) => n.stepCount >= 10) || g.nodes[0];

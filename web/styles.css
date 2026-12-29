@@ -505,7 +505,7 @@
     background:
       radial-gradient(ellipse 32% 18% at 50% 52%, rgba(255, 244, 219, 0.96) 0%, rgba(249, 155, 72, 0.78) 42%, rgba(249, 115, 22, 0) 100%),
       radial-gradient(ellipse 72% 30% at 48% 52%, rgba(147, 197, 253, 0.46) 0%, rgba(232, 92, 168, 0.25) 55%, rgba(0, 0, 0, 0) 100%),
-      #000000;
+      oklch(0.03 0.004 260);
   }
   .sp-obsidian { background: radial-gradient(circle at 25% 30%, #38bdf8, transparent 55%), radial-gradient(circle at 80% 70%, #818cf8, transparent 60%), #080d17; }
   .sp-aurora { background: linear-gradient(125deg, #051214 15%, rgba(52,211,153,0.75) 52%, rgba(45,212,191,0.5) 75%, #071b1e); }
@@ -1084,6 +1084,26 @@
   .bee-sprite img { display: block; width: 100%; height: 100%; image-rendering: pixelated; }
   .bee-sprite.is-working img { position: absolute; inset: 0; }
   .bee-sprite.is-working .bf1 { opacity: 0; }
+  .bee-trouble {
+    position: absolute;
+    top: -3px;
+    right: -3px;
+    min-width: 11px;
+    height: 11px;
+    padding: 0 2px;
+    border-radius: 999px;
+    display: grid;
+    place-items: center;
+    font-size: 8px;
+    font-weight: 800;
+    line-height: 1;
+    font-family: var(--s-mono);
+    background: oklch(0.64 0.2 18);
+    color: oklch(0.97 0.01 90);
+    border: 1px solid oklch(0.14 0.02 260);
+    box-shadow: 0 0 8px oklch(0.69 0.18 14 / 0.72);
+    pointer-events: none;
+  }
 
   .swarm-node-pill {
     display: inline-flex;
@@ -1100,6 +1120,12 @@
     flex-shrink: 0;
   }
   .swarm-node-pill:hover { background: oklch(0.8 0.145 82 / 0.34); }
+  .swarm-node-pill.has-attn {
+    background: oklch(0.69 0.18 22 / 0.24);
+    border-color: oklch(0.75 0.17 28 / 0.72);
+    color: oklch(0.92 0.09 55);
+    box-shadow: 0 0 0 1px oklch(0.74 0.17 28 / 0.35), 0 0 10px oklch(0.69 0.18 22 / 0.32);
+  }
 
   /* Hive Cells Hex Texture */
   .zone-card[data-zone-kind="hive"] {
@@ -1181,6 +1207,199 @@
   .sb-post-body { font-size: 12px; color: var(--s-text-muted); line-height: 1.5; white-space: pre-wrap; word-break: break-word; }
 
   .sb-member-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border-radius: 10px; background: var(--p-bg-0); border: 1px solid var(--s-border); }
+
+  /* Swarm Board v7.0 Attention, Channel, Workspace & Thread Enhancements */
+  .animate-shimmer-text {
+    background: linear-gradient(
+      105deg,
+      var(--s-text-muted) 0%,
+      var(--s-text-muted) 36%,
+      oklch(0.95 0.05 85) 50%,
+      var(--s-text-muted) 64%,
+      var(--s-text-muted) 100%
+    );
+    background-size: 240% 100%;
+    background-clip: text;
+    -webkit-background-clip: text;
+    color: transparent;
+    animation: shimmer-text-sweep 2.4s linear infinite;
+    animation-delay: var(--shimmer-phase, 0ms);
+  }
+
+  .sb-attn-strip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 10px;
+    border-radius: 10px;
+    background: oklch(0.18 0.032 24 / 0.55);
+    border: 1px solid oklch(0.72 0.16 28 / 0.42);
+  }
+  .sb-attn-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 620;
+    border: 1px solid var(--s-border);
+    background: var(--p-bg-0);
+    color: var(--s-text);
+    transition: border-color 140ms ease, background-color 140ms ease, transform 140ms ease;
+  }
+  .sb-attn-chip:hover { transform: translateY(-1px); }
+  .sb-attn-chip.is-quota {
+    color: oklch(0.88 0.13 82);
+    border-color: oklch(0.8 0.145 82 / 0.55);
+    background: oklch(0.8 0.145 82 / 0.15);
+  }
+  .sb-attn-chip.is-error {
+    color: oklch(0.84 0.14 14);
+    border-color: oklch(0.69 0.18 14 / 0.58);
+    background: oklch(0.69 0.18 14 / 0.16);
+  }
+  .sb-attn-chip.is-stuck {
+    color: oklch(0.86 0.13 50);
+    border-color: oklch(0.74 0.16 50 / 0.55);
+    background: oklch(0.74 0.16 50 / 0.15);
+  }
+  .sb-attn-chip.is-needs_you {
+    color: oklch(0.86 0.13 225);
+    border-color: oklch(0.74 0.145 225 / 0.55);
+    background: oklch(0.74 0.145 225 / 0.16);
+  }
+
+  .sb-channel-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+  }
+  .sb-channel-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 25px;
+    padding: 0 9px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 580;
+    color: var(--s-text-muted);
+    background: var(--p-bg-0);
+    border: 1px solid var(--s-border);
+    transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+  }
+  .sb-channel-pill:hover { color: var(--s-text); border-color: var(--s-border-soft); }
+  .sb-channel-pill.is-on {
+    color: var(--s-text);
+    border-color: color-mix(in oklch, var(--s-accent) 56%, transparent);
+    background: color-mix(in oklch, var(--s-accent) 18%, transparent);
+  }
+
+  .sb-view-card {
+    padding: 10px 12px;
+    border-radius: 11px;
+    background: var(--p-bg-0);
+    border: 1px solid var(--s-border);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .sb-ws-list {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .sb-ws-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 9px;
+    border-radius: 8px;
+    background: var(--s-surface);
+    border: 1px solid var(--s-border);
+    font-size: 11.5px;
+    color: var(--s-text-muted);
+  }
+  .sb-post-group {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .sb-post-cont {
+    margin-left: 14px;
+    padding: 6px 10px;
+    border-left: 2px solid color-mix(in oklch, var(--s-accent) 36%, var(--s-border));
+    border-radius: 0 8px 8px 0;
+    background: color-mix(in oklch, var(--p-bg-0) 76%, var(--s-surface));
+  }
+  .sb-seq-link {
+    display: inline-flex;
+    align-items: center;
+    padding: 0 4px;
+    border-radius: 4px;
+    font-family: var(--s-mono);
+    font-size: 11px;
+    font-weight: 650;
+    color: var(--s-accent);
+    background: color-mix(in oklch, var(--s-accent) 14%, transparent);
+    border: 1px solid color-mix(in oklch, var(--s-accent) 36%, transparent);
+    transition: background-color 120ms ease, border-color 120ms ease;
+  }
+  .sb-seq-link:hover {
+    background: color-mix(in oklch, var(--s-accent) 26%, transparent);
+    border-color: var(--s-accent);
+  }
+  .sb-post-card.is-seq-flash {
+    border-color: oklch(0.8 0.145 82 / 0.85);
+    box-shadow: 0 0 0 2px oklch(0.8 0.145 82 / 0.35), 0 0 18px oklch(0.8 0.145 82 / 0.24);
+  }
+  .sb-unread-divider {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 4px 0;
+    font-size: 10.5px;
+    font-weight: 700;
+    font-family: var(--s-mono);
+    color: oklch(0.76 0.16 14);
+  }
+  .sb-unread-divider::before,
+  .sb-unread-divider::after {
+    content: "";
+    flex: 1;
+    height: 1px;
+    background: oklch(0.69 0.18 14 / 0.55);
+  }
+  .sb-killed-toggle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 6px 10px;
+    border-radius: 8px;
+    font-size: 11.5px;
+    font-weight: 580;
+    color: var(--s-text-muted);
+    background: var(--p-bg-0);
+    border: 1px dashed var(--s-border);
+    transition: border-color 140ms ease, color 140ms ease, background-color 140ms ease;
+  }
+  .sb-killed-toggle:hover {
+    color: var(--s-text);
+    border-color: var(--s-border-soft);
+    background: var(--s-surface-raised);
+  }
+
+  @supports (content-visibility: auto) {
+    .node-card.is-offscreen {
+      content-visibility: auto;
+      contain-intrinsic-size: 244px 114px;
+    }
+  }
 }
 
 @layer motion {
@@ -1245,5 +1464,24 @@
     @starting-style { .modal-dlg[open] { opacity: 0; transform: translateY(10px) scale(0.965); } }
     .ctx-menu { animation: ctx-in 140ms cubic-bezier(0.22, 1, 0.36, 1); }
     @keyframes ctx-in { from { opacity: 0; transform: translateY(-4px) scale(0.96); } to { opacity: 1; transform: translateY(0) scale(1); } }
+
+    .swarm-node-pill.has-attn { animation: attn-pulse-ring 1.9s ease-out infinite; }
+    @keyframes attn-pulse-ring {
+      0% { box-shadow: 0 0 0 0 oklch(0.75 0.17 28 / 0.65); }
+      100% { box-shadow: 0 0 0 7px oklch(0.75 0.17 28 / 0); }
+    }
+
+    @keyframes shimmer-text-sweep {
+      0% { background-position: 140% 0; }
+      100% { background-position: -100% 0; }
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .animate-shimmer-text {
+      animation: none;
+      background: none;
+      color: var(--s-text-muted);
+    }
   }
 }

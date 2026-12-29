@@ -2,14 +2,15 @@ import {
   App,
   applyDocumentTheme,
   applyHostStyleVariables,
-} from '@modelcontextprotocol/ext-apps';
+} from './mcp-client.js';
 import {
   NODE_W,
   NODE_H,
   computeLayout,
 } from './layout.js';
 import { createStarfield } from './starfield.js';
-import { renderBeeBadgeHtml } from './bee-sprites.js';
+import { renderBeeBadgeHtml, getBeeCanvas } from './bee-sprites.js';
+import { encodeAnimatedGif, triggerGifDownload } from './gif-encoder.js';
 import { createSwarmBoardController } from './swarm-board.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -26,6 +27,7 @@ let swarmBoard = null;
 
 const state = {
   graph: null,
+  graphEtag: '',
   layoutMode: 'project_zones',
   skySkin: 'nebulapkm_void',
   skyFlow: 'normal',
@@ -291,7 +293,12 @@ function ensureCameraLoop() {
       c.x = t.x; c.y = t.y; c.scale = t.scale;
     }
     applyCameraDom();
-    state.camRafId = keep ? requestAnimationFrame(tick) : 0;
+    if (keep) {
+      state.camRafId = requestAnimationFrame(tick);
+    } else {
+      state.camRafId = 0;
+      updateOffscreenCulling();
+    }
   };
   state.camRafId = requestAnimationFrame(tick);
 }
@@ -341,8 +348,12 @@ function fitToView(padding = 60, immediate = false) {
   const scale = Math.max(0.22, Math.min(1.12, Math.min((rect.width - padding * 2) / bounds.w, (rect.height - padding * 2) / bounds.h)));
   const x = Math.round((rect.width - bounds.w * scale) / 2 - bounds.minX * scale);
   const y = Math.round((rect.height - bounds.h * scale) / 2 - bounds.minY * scale);
-  if (immediate) setCameraImmediate(x, y, scale);
-  else animateCameraTo(x, y, scale);
+  if (immediate) {
+    setCameraImmediate(x, y, scale);
+    updateOffscreenCulling();
+  } else {
+    animateCameraTo(x, y, scale);
+  }
 }
 
 function panToNode(nodeId, targetScale) {
@@ -707,13 +718,40 @@ function updateA2aBar() {
   const ch = $('btn-a2a-chain'); if (ch) ch.hidden = cnt < 2;
 }
 
+function updateOffscreenCulling() {
+  if (state.nodeEls.size <= 80) {
+    for (const el of state.nodeEls.values()) {
+      el.classList.remove('is-offscreen');
+    }
+    return;
+  }
+  const vp = $('viewport');
+  if (!vp) return;
+  const rect = vp.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return;
+  const scale = state.camera.scale || 1;
+  const pad = 420;
+  const minX = (-state.camera.x) / scale - pad;
+  const minY = (-state.camera.y) / scale - pad;
+  const maxX = (rect.width - state.camera.x) / scale + pad;
+  const maxY = (rect.height - state.camera.y) / scale + pad;
+  for (const [id, el] of state.nodeEls.entries()) {
+    const p = state.computed.nodePos.get(id);
+    if (!p) continue;
+    const off = (p.x + NODE_W < minX) || (p.x > maxX) || (p.y + NODE_H < minY) || (p.y > maxY);
+    el.classList.toggle('is-offscreen', off);
+  }
+}
+
 function renderZonesAndNodes() {
   const zonesLayer = $('zones-layer');
   const nodesLayer = $('nodes-layer');
   const emptyEl = $('canvas-empty');
   computeVisibleGraph();
   if (!state.graph || state.visibleNodes.length === 0) {
-    zonesLayer.innerHTML = ''; nodesLayer.innerHTML = ''; clearEdgePool();
+    zonesLayer.innerHTML = ''; state.zoneEls.clear();
+    nodesLayer.innerHTML = ''; state.nodeEls.clear();
+    clearEdgePool();
     emptyEl.hidden = false;
     emptyEl.textContent = state.graph ? '没有匹配的对话节点，试试清空搜索词或开启「含归档」。' : '正在加载图谱…';
     renderMinimap();
@@ -737,44 +775,66 @@ function renderZonesAndNodes() {
   const collapsedNodeIds = new Set();
   for (const zb of layout.zoneBoxes) if (zb.collapsed) for (const id of zb.nodeIds) collapsedNodeIds.add(id);
 
-  zonesLayer.innerHTML = '';
-  state.zoneEls.clear();
+  // Keyed DOM reconciliation for zones
+  const seenZoneIds = new Set();
   for (const zb of layout.zoneBoxes) {
-    const el = document.createElement('section');
+    seenZoneIds.add(zb.id);
+    let el = state.zoneEls.get(zb.id);
+    if (!el || el.parentNode !== zonesLayer) {
+      el = document.createElement('section');
+      zonesLayer.appendChild(el);
+      state.zoneEls.set(zb.id, el);
+    }
     el.className = `zone-card ${zb.collapsed ? 'is-collapsed' : ''}`;
     el.dataset.zoneId = zb.id;
     el.dataset.zoneKind = zb.kind;
-    el.style.left = `${zb.x}px`; el.style.top = `${zb.y}px`;
-    el.style.width = `${zb.w}px`; el.style.height = `${zb.h}px`;
+    el.style.left = `${zb.x}px`;
+    el.style.top = `${zb.y}px`;
+    el.style.width = `${zb.w}px`;
+    el.style.height = `${zb.h}px`;
     el.style.setProperty('--zone-accent', zb.accent || '#38bdf8');
-    el.innerHTML = `
-      <div class="zone-head" data-drag-zone="${escapeHtml(zb.id)}">
-        <div class="zone-title-wrap">
-          <span class="zone-dot"></span>
-          <span class="zone-name" title="${escapeHtml(zb.name)}">${escapeHtml(zb.name)}</span>
-          <span class="zone-count tabular">${zb.count}</span>
+    const zSig = `${zb.name}\0${zb.count}\0${zb.collapsed ? 1 : 0}`;
+    if (el._sig !== zSig) {
+      el._sig = zSig;
+      el.innerHTML = `
+        <div class="zone-head" data-drag-zone="${escapeHtml(zb.id)}">
+          <div class="zone-title-wrap">
+            <span class="zone-dot"></span>
+            <span class="zone-name" title="${escapeHtml(zb.name)}">${escapeHtml(zb.name)}</span>
+            <span class="zone-count tabular">${zb.count}</span>
+          </div>
+          <div class="zone-head-actions">
+            <button type="button" class="zone-add-btn" data-zone-add="${escapeHtml(zb.id)}" title="在此星域新建任务 / 空白对话">+</button>
+            <button type="button" class="zone-collapse-btn" data-collapse-zone="${escapeHtml(zb.id)}" title="${zb.collapsed ? '展开星域' : '折叠星域'}">${zb.collapsed ? '▸' : '▾'}</button>
+          </div>
         </div>
-        <div class="zone-head-actions">
-          <button type="button" class="zone-add-btn" data-zone-add="${escapeHtml(zb.id)}" title="在此星域新建任务 / 空白对话">+</button>
-          <button type="button" class="zone-collapse-btn" data-collapse-zone="${escapeHtml(zb.id)}" title="${zb.collapsed ? '展开星域' : '折叠星域'}">${zb.collapsed ? '▸' : '▾'}</button>
-        </div>
-      </div>
-    `;
-    zonesLayer.appendChild(el);
-    state.zoneEls.set(zb.id, el);
+      `;
+    }
+  }
+  for (const [id, el] of state.zoneEls.entries()) {
+    if (!seenZoneIds.has(id)) {
+      el.remove();
+      state.zoneEls.delete(id);
+    }
   }
 
   const anchors = getFocusAnchors();
   const egoSet = state.focusEgo && anchors.length > 0 ? getNeighborSet(anchors) : null;
   const maxCost = Math.max(100, ...(state.visibleNodes.map((x) => x.costScore || 0)));
 
-  nodesLayer.innerHTML = '';
-  state.nodeEls.clear();
+  // Keyed DOM reconciliation for nodes
+  const seenNodeIds = new Set();
   for (const n of state.visibleNodes) {
     if (collapsedNodeIds.has(n.id)) continue;
     const p = layout.nodePos.get(n.id);
     if (!p) continue;
-    const el = document.createElement('article');
+    seenNodeIds.add(n.id);
+    let el = state.nodeEls.get(n.id);
+    if (!el || el.parentNode !== nodesLayer) {
+      el = document.createElement('article');
+      nodesLayer.appendChild(el);
+      state.nodeEls.set(n.id, el);
+    }
     const isSel = state.selectedIds.has(n.id) || state.activeNodeId === n.id;
     const isNeighbor = egoSet ? egoSet.has(n.id) && !isSel : false;
     const isDimmed = egoSet ? !egoSet.has(n.id) : false;
@@ -791,55 +851,97 @@ function renderZonesAndNodes() {
       state.heatmapMode && ['XL', 'H', 'M'].includes(n.costTier) ? `heat-${n.costTier}` : '',
     ].filter(Boolean).join(' ');
     el.dataset.nodeId = n.id;
-    el.style.left = `${p.x}px`; el.style.top = `${p.y}px`;
+    el.style.left = `${p.x}px`;
+    el.style.top = `${p.y}px`;
 
-    const costPct = Math.max(4, Math.min(100, Math.round(((n.costScore || 0) / maxCost) * 100)));
-    const costTitle = `体量估算: ${n.costTier} (${n.costScore} 分 · ${n.costSharePct}%) | ${n.stepCount}步 · ${n.fileSizeKB}KB · ${n.childCount}子代理`;
+    const nSig = [
+      n.title,
+      n.tier,
+      n.costTier,
+      n.costScore,
+      n.costSharePct,
+      maxCost,
+      n.domain,
+      n.isSteward ? 1 : 0,
+      isRunning ? 1 : 0,
+      n.archived ? 1 : 0,
+      n.pinned ? 1 : 0,
+      n.starred ? 1 : 0,
+      n.stepCount,
+      n.fileSizeKB,
+      n.childCount,
+      n.updateTime,
+      n.nativeSwarm?.swarmId || '',
+      n.nativeSwarm?.memberCount || 0,
+      n.nativeSwarm?.attentionCount || 0,
+      n.nativeSwarm?.workingCount || 0,
+      n.nativeSwarm?.headline || n.nativeSwarm?.title || '',
+    ].join('\0');
 
-    el.innerHTML = `
-      <div class="node-quick-bar" aria-label="节点快捷操作">
-        <button type="button" class="nq-btn" data-nq="jump" data-node-id="${escapeHtml(n.id)}" title="直达对话流">
-          <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><path d="M7 17L17 7M9 7h8v8" stroke-linecap="round" stroke-linejoin="round"></path></svg>
-        </button>
-        <button type="button" class="nq-btn" data-nq="focus" data-node-id="${escapeHtml(n.id)}" title="聚焦一跳邻域">
-          <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"></circle><path d="M12 2v3M12 19v3M2 12h3M19 12h3" stroke-linecap="round"></path></svg>
-        </button>
-        <button type="button" class="nq-btn" data-nq="inject" data-node-id="${escapeHtml(n.id)}" title="注入当前对话">
-          <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14" stroke-linecap="round"></path></svg>
-        </button>
-        <button type="button" class="nq-btn" data-nq="wire" data-node-id="${escapeHtml(n.id)}" title="发起跨对话连线">
-          <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><circle cx="6" cy="18" r="2.2"></circle><circle cx="18" cy="6" r="2.2"></circle><path d="M8 18C13 18 11 6 16 6" stroke-linecap="round"></path></svg>
-        </button>
-      </div>
-      <span class="port port-in" data-port="in" data-node-id="${escapeHtml(n.id)}" title="引用入端"></span>
-      <div class="node-top">
-        <div class="node-badges">
-          ${renderBeeBadgeHtml(n.nativeSwarm ? 'coordinator' : (n.isSteward ? 'steward' : n.shortId), isRunning ? 'working' : (n.archived ? 'asleep' : 'waiting'), 20)}
-          <span class="tier-chip tier-${escapeHtml(n.tier)}">${escapeHtml(n.tier)}</span>
-          <span class="cost-chip is-${escapeHtml(n.costTier)}" title="${escapeHtml(costTitle)}">${escapeHtml(n.costTier)}</span>
-          <span class="domain-label">${escapeHtml(n.isSteward ? '管家' : n.domain)}</span>
-          ${isRunning ? '<span class="run-dot" title="运行中"></span>' : ''}
+    if (el._sig !== nSig) {
+      el._sig = nSig;
+      const costPct = Math.max(4, Math.min(100, Math.round(((n.costScore || 0) / maxCost) * 100)));
+      const costTitle = `体量估算: ${n.costTier} (${n.costScore} 分 · ${n.costSharePct}%) | ${n.stepCount}步 · ${n.fileSizeKB}KB · ${n.childCount}子代理`;
+      const sw = n.nativeSwarm;
+      const swHasAttn = Boolean(sw && (sw.attentionCount || 0) > 0);
+      const swPillTitle = swHasAttn
+        ? `${sw.headline || sw.title || '原生蜂群'}（${sw.attentionCount} 项告警）`
+        : '打开原生蜂群看板';
+      const swPillText = swHasAttn
+        ? `蜂群${sw.memberCount} · !${sw.attentionCount}`
+        : `蜂群${sw?.memberCount ?? 0}`;
+      const beeWorking = isRunning || (sw?.workingCount || 0) > 0;
+
+      el.innerHTML = `
+        <div class="node-quick-bar" aria-label="节点快捷操作">
+          <button type="button" class="nq-btn" data-nq="jump" data-node-id="${escapeHtml(n.id)}" title="直达对话流">
+            <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><path d="M7 17L17 7M9 7h8v8" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+          </button>
+          <button type="button" class="nq-btn" data-nq="focus" data-node-id="${escapeHtml(n.id)}" title="聚焦一跳邻域">
+            <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"></circle><path d="M12 2v3M12 19v3M2 12h3M19 12h3" stroke-linecap="round"></path></svg>
+          </button>
+          <button type="button" class="nq-btn" data-nq="inject" data-node-id="${escapeHtml(n.id)}" title="注入当前对话">
+            <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14" stroke-linecap="round"></path></svg>
+          </button>
+          <button type="button" class="nq-btn" data-nq="wire" data-node-id="${escapeHtml(n.id)}" title="发起跨对话连线">
+            <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><circle cx="6" cy="18" r="2.2"></circle><circle cx="18" cy="6" r="2.2"></circle><path d="M8 18C13 18 11 6 16 6" stroke-linecap="round"></path></svg>
+          </button>
         </div>
-        ${n.nativeSwarm
-          ? `<button type="button" class="swarm-node-pill" data-open-swarm="${escapeHtml(n.nativeSwarm.swarmId)}" title="打开原生蜂群看板">蜂群${n.nativeSwarm.memberCount}</button>`
-          : `<span class="node-flags">${escapeHtml(n.pinned ? 'PIN' : (n.starred ? '★' : n.shortId))}</span>`}
-      </div>
-      <h3 class="node-title" title="${escapeHtml(n.title)}">${escapeHtml(n.title)}</h3>
-      <div class="node-foot">
-        <div class="node-metrics tabular">
-          <span>${n.stepCount}步</span>
-          ${n.fileSizeKB > 0 ? `<span>${n.fileSizeKB >= 1024 ? `${(n.fileSizeKB / 1024).toFixed(1)}M` : `${n.fileSizeKB}K`}</span>` : ''}
-          ${n.childCount > 0 ? `<span>蜂${n.childCount}</span>` : ''}
+        <span class="port port-in" data-port="in" data-node-id="${escapeHtml(n.id)}" title="引用入端"></span>
+        <div class="node-top">
+          <div class="node-badges">
+            ${renderBeeBadgeHtml(sw ? 'coordinator' : (n.isSteward ? 'steward' : n.shortId), beeWorking ? 'working' : (n.archived ? 'asleep' : 'waiting'), 20)}
+            <span class="tier-chip tier-${escapeHtml(n.tier)}">${escapeHtml(n.tier)}</span>
+            <span class="cost-chip is-${escapeHtml(n.costTier)}" title="${escapeHtml(costTitle)}">${escapeHtml(n.costTier)}</span>
+            <span class="domain-label">${escapeHtml(n.isSteward ? '管家' : n.domain)}</span>
+            ${isRunning ? '<span class="run-dot" title="运行中"></span>' : ''}
+          </div>
+          ${sw
+            ? `<button type="button" class="swarm-node-pill${swHasAttn ? ' has-attn' : ''}" data-open-swarm="${escapeHtml(sw.swarmId)}" title="${escapeHtml(swPillTitle)}">${escapeHtml(swPillText)}</button>`
+            : `<span class="node-flags">${escapeHtml(n.pinned ? 'PIN' : (n.starred ? '★' : n.shortId))}</span>`}
         </div>
-        <span>${escapeHtml(formatShortTime(n.updateTime))}</span>
-      </div>
-      <div class="node-cost-bar" title="${escapeHtml(costTitle)}"><span class="node-cost-fill cost-${escapeHtml(n.costTier)}" style="width:${costPct}%"></span></div>
-      <span class="port port-out" data-port="out" data-node-id="${escapeHtml(n.id)}" title="拖出连线创建跨对话引用"></span>
-    `;
-    nodesLayer.appendChild(el);
-    state.nodeEls.set(n.id, el);
+        <h3 class="node-title" title="${escapeHtml(n.title)}">${escapeHtml(n.title)}</h3>
+        <div class="node-foot">
+          <div class="node-metrics tabular">
+            <span>${n.stepCount}步</span>
+            ${n.fileSizeKB > 0 ? `<span>${n.fileSizeKB >= 1024 ? `${(n.fileSizeKB / 1024).toFixed(1)}M` : `${n.fileSizeKB}K`}</span>` : ''}
+            ${n.childCount > 0 ? `<span>蜂${n.childCount}</span>` : ''}
+          </div>
+          <span>${escapeHtml(formatShortTime(n.updateTime))}</span>
+        </div>
+        <div class="node-cost-bar" title="${escapeHtml(costTitle)}"><span class="node-cost-fill cost-${escapeHtml(n.costTier)}" style="width:${costPct}%"></span></div>
+        <span class="port port-out" data-port="out" data-node-id="${escapeHtml(n.id)}" title="拖出连线创建跨对话引用"></span>
+      `;
+    }
+  }
+  for (const [id, el] of state.nodeEls.entries()) {
+    if (!seenNodeIds.has(id)) {
+      el.remove();
+      state.nodeEls.delete(id);
+    }
   }
 
+  updateOffscreenCulling();
   reconcileEdgesPool(collapsedNodeIds);
   renderStickyNotes();
   renderMinimap();
@@ -1091,7 +1193,10 @@ function toggleHudPolling() {
     btn.setAttribute('aria-pressed', 'false');
     showToast('已停止 5s 自动轮询', 'ok', { duration: 1800 });
   } else {
-    state.hudPollTimer = setInterval(() => refreshGraph(false, true), 5000);
+    state.hudPollTimer = setInterval(() => {
+      if (document.hidden) return;
+      refreshGraph(false, true);
+    }, 5000);
     btn.classList.add('is-on');
     btn.setAttribute('aria-pressed', 'true');
     showToast('已开启 5s 执行状态自动轮询', 'ok', { duration: 2200 });
@@ -1547,7 +1652,10 @@ async function pollExcalidrawInbox(force = false) {
 
 function ensureExcalidrawPollTimer() {
   if (state.excalPollTimer) return;
-  state.excalPollTimer = setInterval(() => { pollExcalidrawInbox(false); }, 3000);
+  state.excalPollTimer = setInterval(() => {
+    if (document.hidden) return;
+    pollExcalidrawInbox(false);
+  }, 3000);
 }
 
 async function refreshExcalidrawStatus() {
@@ -1943,11 +2051,24 @@ function scheduleSaveLayout() {
   }, 280);
 }
 
-async function refreshGraph(forceRefresh = false, silent = true) {
+async function refreshGraph(forceRefresh = false, silent = false) {
   try {
-    const res = await app.callServerTool({ name: 'app_get_graph', arguments: { forceRefresh } });
-    if (res?.structuredContent?.nodes) {
-      state.graph = res.structuredContent;
+    const res = await app.callServerTool({
+      name: 'app_get_graph',
+      arguments: {
+        forceRefresh: Boolean(forceRefresh),
+        etag: forceRefresh ? '' : (state.graphEtag || ''),
+      },
+    });
+    const sc = res?.structuredContent;
+    if (sc?.unchanged === true) {
+      if (sc.etag) state.graphEtag = sc.etag;
+      if (!silent) showToast('图谱已是最新（ETag 命中）', 'ok', { duration: 1800 });
+      return;
+    }
+    if (sc?.nodes) {
+      state.graphEtag = sc.etag || '';
+      state.graph = sc;
       if (!silent) showToast(`已刷新：${state.graph.stats.nodeCount} 节点 / ${state.graph.stats.edgeCount} 边`, 'ok');
       updateHeaderStats();
       renderZonesAndNodes();
@@ -1998,7 +2119,10 @@ function bindViewportInteractions() {
     e.preventDefault();
     setInteracting(true);
     clearTimeout(state.wheelEndTimer);
-    state.wheelEndTimer = setTimeout(() => { if (!state.drag) setInteracting(false); }, 140);
+    state.wheelEndTimer = setTimeout(() => {
+      if (!state.drag) setInteracting(false);
+      updateOffscreenCulling();
+    }, 140);
     const rect = vp.getBoundingClientRect();
     const px = e.clientX - rect.left; const py = e.clientY - rect.top;
     const nextScale = Math.max(0.2, Math.min(2.2, state.camTarget.scale * (e.deltaY < 0 ? 1.14 : 0.875)));
@@ -2431,7 +2555,12 @@ function bindViewportInteractions() {
   const mm = $('minimap-svg');
   mm.addEventListener('pointerdown', (e) => { e.stopPropagation(); state.minimapDragging = true; mm.setPointerCapture(e.pointerId); scrubMinimap(e.clientX, e.clientY, false); });
   mm.addEventListener('pointermove', (e) => { if (state.minimapDragging) scrubMinimap(e.clientX, e.clientY, true); });
-  mm.addEventListener('pointerup', (e) => { if (!state.minimapDragging) return; state.minimapDragging = false; try { mm.releasePointerCapture(e.pointerId); } catch { /* ignore */ } });
+  mm.addEventListener('pointerup', (e) => {
+    if (!state.minimapDragging) return;
+    state.minimapDragging = false;
+    try { mm.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
+    updateOffscreenCulling();
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -2458,6 +2587,7 @@ function bindUiControls() {
   $('cv-rp-slider').addEventListener('input', (e) => { stopCanvasReplay(); applyCanvasReplay(Number(e.target.value)); });
   $('cv-rp-speed').addEventListener('change', (e) => { state.replaySpeed = Number(e.target.value) || 1; if (state.replayPlaying) { stopCanvasReplay(); toggleCanvasReplay(); } });
   $('cv-rp-live').addEventListener('click', () => { stopCanvasReplay(); applyCanvasReplay(null); });
+  $('cv-rp-gif')?.addEventListener('click', exportCanvasReplayGif);
   $('btn-undo').addEventListener('click', performUndo);
   $('btn-redo')?.addEventListener('click', performRedo);
   $('btn-tool-lock')?.addEventListener('click', toggleToolLock);
@@ -2992,7 +3122,14 @@ function bindUiControls() {
     }
   });
   window.addEventListener('keyup', (e) => { if (e.code === 'Space') { state.spaceHeld = false; setToolMode(state.toolMode); } });
-  window.addEventListener('resize', () => { starfield?.resize(); positionModeIndicator(); positionDockIndicator(); positionInspTabIndicator(); updateMinimapViewportRect(); });
+  window.addEventListener('resize', () => { starfield?.resize(); positionModeIndicator(); positionDockIndicator(); positionInspTabIndicator(); updateMinimapViewportRect(); updateOffscreenCulling(); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      starfield?.setPaused?.(true);
+    } else {
+      starfield?.setPaused?.(false);
+    }
+  });
 }
 
 function applyThemeContext(ctx) {
@@ -3014,6 +3151,7 @@ app.ontoolinput = ({ arguments: args }) => {
 
 app.ontoolresult = (result) => {
   const sc = result?.structuredContent;
+  if (sc?.etag) state.graphEtag = sc.etag;
   if (sc?.nodes && sc?.edges) {
     state.graph = sc;
     state.layoutMode = sc.initialLayoutMode || sc.layout?.mode || 'project_zones';
@@ -3088,6 +3226,307 @@ function toggleCanvasReplay() {
     applyCanvasReplay(next);
     if (next >= max) stopCanvasReplay();
   }, Math.max(120, Math.round(480 / state.replaySpeed)));
+}
+
+function drawRoundedRectPath(ctx, x, y, w, h, r) {
+  const rad = Math.max(0, Math.min(r, w / 2, h / 2));
+  ctx.beginPath();
+  ctx.moveTo(x + rad, y);
+  ctx.lineTo(x + w - rad, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+  ctx.lineTo(x + w, y + h - rad);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+  ctx.lineTo(x + rad, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
+  ctx.lineTo(x, y + rad);
+  ctx.quadraticCurveTo(x, y, x + rad, y);
+  ctx.closePath();
+}
+
+async function exportCanvasReplayGif() {
+  if (!state.graph || !state.replayOrder.length) {
+    showToast('当前画布暂无可导出的演化节点', 'warn');
+    return;
+  }
+  const btn = $('cv-rp-gif');
+  const origLabel = btn ? btn.textContent : '导出 GIF';
+  if (btn) { btn.disabled = true; btn.textContent = '生成中…'; }
+
+  try {
+    await new Promise((r) => setTimeout(r, 16));
+
+    const W = 720;
+    const H = 420;
+    const TOP_HUD = 38;
+    const BOT_HUD = 34;
+    const MARGIN = 36;
+
+    const total = state.replayOrder.length;
+    const maxFrames = 30;
+    const stepCounts = [];
+    if (total <= maxFrames) {
+      for (let i = 1; i <= total; i++) stepCounts.push(i);
+    } else {
+      for (let f = 0; f < maxFrames; f++) {
+        const c = Math.max(1, Math.min(total, Math.round(1 + (f * (total - 1)) / (maxFrames - 1))));
+        if (!stepCounts.length || stepCounts[stepCounts.length - 1] !== c) stepCounts.push(c);
+      }
+      if (stepCounts[stepCounts.length - 1] !== total) stepCounts.push(total);
+    }
+
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const zb of state.computed.zoneBoxes || []) {
+      minX = Math.min(minX, zb.x);
+      minY = Math.min(minY, zb.y);
+      maxX = Math.max(maxX, zb.x + zb.w);
+      maxY = Math.max(maxY, zb.y + zb.h);
+    }
+    for (const p of state.computed.nodePos.values()) {
+      minX = Math.min(minX, p.x);
+      minY = Math.min(minY, p.y);
+      maxX = Math.max(maxX, p.x + NODE_W);
+      maxY = Math.max(maxY, p.y + NODE_H);
+    }
+    if (!Number.isFinite(minX)) {
+      showToast('画布坐标尚未就绪，无法导出 GIF', 'warn');
+      return;
+    }
+
+    const worldW = Math.max(200, maxX - minX);
+    const worldH = Math.max(160, maxY - minY);
+    const availW = W - MARGIN * 2;
+    const availH = H - TOP_HUD - BOT_HUD - MARGIN * 2;
+    const scale = Math.min(availW / worldW, availH / worldH);
+    const ox = MARGIN + (availW - worldW * scale) / 2 - minX * scale;
+    const oy = TOP_HUD + MARGIN + (availH - worldH * scale) / 2 - minY * scale;
+    const wx = (x) => ox + x * scale;
+    const wy = (y) => oy + y * scale;
+
+    const nodeById = new Map(state.visibleNodes.map((n) => [n.id, n]));
+    const tierColors = { S1: '#38bdf8', S2: '#34d399', S3: '#a78bfa', S4: '#94a3b8' };
+    const modeLabels = {
+      project_zones: '项目星域',
+      hive_cells: '蜂巢图',
+      mentions_graph: '通信图',
+      exec_space: '执行空间',
+      tier_lanes: 'S1–S4',
+      domain_zones: '业务域',
+    };
+
+    const cvs = document.createElement('canvas');
+    cvs.width = W;
+    cvs.height = H;
+    const ctx = cvs.getContext('2d', { willReadFrequently: true });
+    if (!ctx) throw new Error('Canvas 2D context unavailable');
+
+    const bgStars = Array.from({ length: 32 }, (_, i) => ({
+      x: ((i * 197 + 53) % (W - 20)) + 10,
+      y: TOP_HUD + ((i * 131 + 29) % (H - TOP_HUD - BOT_HUD - 16)) + 8,
+      r: (i % 3 === 0) ? 1.3 : 0.85,
+      a: 0.25 + (i % 5) * 0.1,
+    }));
+
+    const frames = [];
+    const baseDelayMs = Math.max(120, Math.round(340 / (state.replaySpeed || 1)));
+
+    for (let fi = 0; fi < stepCounts.length; fi++) {
+      const count = stepCounts[fi];
+      const revealed = new Set(state.replayOrder.slice(0, count));
+      const latestId = state.replayOrder[count - 1];
+      const latestNode = nodeById.get(latestId);
+
+      // 1. Deep-space radial background
+      ctx.fillStyle = '#060a16';
+      ctx.fillRect(0, 0, W, H);
+      const rad = ctx.createRadialGradient(W * 0.5, H * 0.48, 24, W * 0.5, H * 0.48, W * 0.62);
+      rad.addColorStop(0, 'rgba(56, 189, 248, 0.14)');
+      rad.addColorStop(0.55, 'rgba(99, 102, 241, 0.06)');
+      rad.addColorStop(1, 'rgba(6, 10, 22, 0)');
+      ctx.fillStyle = rad;
+      ctx.fillRect(0, 0, W, H);
+
+      for (const s of bgStars) {
+        ctx.fillStyle = `rgba(226, 232, 240, ${s.a.toFixed(2)})`;
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // 2. Subtle zone frames
+      for (const zb of state.computed.zoneBoxes || []) {
+        const zx = wx(zb.x);
+        const zy = wy(zb.y);
+        const zw = Math.max(8, zb.w * scale);
+        const zh = Math.max(8, zb.h * scale);
+        ctx.save();
+        drawRoundedRectPath(ctx, zx, zy, zw, zh, Math.min(8, Math.max(2, 10 * scale)));
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.48)';
+        ctx.fill();
+        ctx.strokeStyle = zb.accent || '#38bdf8';
+        ctx.globalAlpha = 0.34;
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        if (zw >= 52 && zh >= 20) {
+          ctx.globalAlpha = 0.72;
+          ctx.fillStyle = '#cbd5e1';
+          ctx.font = '600 9px "Segoe UI", system-ui, sans-serif';
+          const lbl = String(zb.name || '').slice(0, Math.max(4, Math.floor((zw - 10) / 8)));
+          ctx.fillText(lbl, zx + 6, zy + 11);
+        }
+        ctx.restore();
+      }
+
+      // 3. Revealed edges
+      for (const e of state.visibleEdges) {
+        if (!revealed.has(e.source) || !revealed.has(e.target)) continue;
+        const p1 = state.computed.nodePos.get(e.source);
+        const p2 = state.computed.nodePos.get(e.target);
+        if (!p1 || !p2) continue;
+        const x1 = wx(p1.x + NODE_W);
+        const y1 = wy(p1.y + NODE_H / 2);
+        const x2 = wx(p2.x);
+        const y2 = wy(p2.y + NODE_H / 2);
+        const dx = Math.max(14, Math.min(68, Math.abs(x2 - x1) * 0.45));
+        const isManual = e.origin === 'manual';
+        const meta = getEdgeMeta(e.type);
+
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.bezierCurveTo(x1 + dx, y1, x2 - dx, y2, x2, y2);
+        ctx.strokeStyle = isManual ? (meta.color || '#38bdf8') : '#64748b';
+        ctx.lineWidth = isManual ? 1.6 : 0.9;
+        ctx.globalAlpha = isManual ? 0.88 : 0.44;
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // 4. Revealed node cards + tier stripe + pixel bee icon + latest gold halo
+      const nw = Math.max(8, NODE_W * scale);
+      const nh = Math.max(5, NODE_H * scale);
+      const cardR = Math.min(6, Math.max(1.5, 8 * scale));
+      const stripeW = Math.max(2, Math.min(4, nw * 0.08));
+
+      for (const id of revealed) {
+        const p = state.computed.nodePos.get(id);
+        const n = nodeById.get(id);
+        if (!p || !n) continue;
+        const nx = wx(p.x);
+        const ny = wy(p.y);
+        const isLatest = id === latestId;
+
+        ctx.save();
+        if (isLatest) {
+          drawRoundedRectPath(ctx, nx - 3, ny - 3, nw + 6, nh + 6, cardR + 2);
+          ctx.strokeStyle = 'rgba(251, 191, 36, 0.38)';
+          ctx.lineWidth = 5;
+          ctx.stroke();
+          drawRoundedRectPath(ctx, nx - 2.5, ny - 2.5, nw + 5, nh + 5, cardR + 1.5);
+          ctx.strokeStyle = '#fde68a';
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
+        }
+
+        drawRoundedRectPath(ctx, nx, ny, nw, nh, cardR);
+        ctx.fillStyle = isLatest ? '#172554' : '#111827';
+        ctx.fill();
+        ctx.strokeStyle = isLatest ? '#fbbf24' : 'rgba(148, 163, 184, 0.42)';
+        ctx.lineWidth = isLatest ? 1.4 : 0.8;
+        ctx.stroke();
+
+        // Tier color stripe
+        ctx.fillStyle = tierColors[n.tier] || '#38bdf8';
+        ctx.fillRect(nx + 0.5, ny + 1, stripeW, Math.max(2, nh - 2));
+
+        // Pixel bee sprite icon when card fits
+        if (nw >= 24 && nh >= 13) {
+          const iconSz = Math.min(14, Math.max(8, Math.floor(nh * 0.55)));
+          const beeSeed = n.nativeSwarm ? 'coordinator' : (n.isSteward ? 'steward' : n.shortId);
+          const beeStatus = (n.execSpace === 'running' || (n.nativeSwarm?.workingCount || 0) > 0)
+            ? 'working'
+            : (n.archived ? 'asleep' : 'waiting');
+          let beeCvs = null;
+          try {
+            beeCvs = getBeeCanvas(beeSeed, beeStatus);
+          } catch {
+            beeCvs = null;
+          }
+          if (beeCvs && beeCvs.width > 0 && beeCvs.height > 0) {
+            ctx.imageSmoothingEnabled = false;
+            ctx.drawImage(beeCvs, nx + stripeW + 3, ny + Math.max(2, (nh - iconSz) * 0.35), iconSz, iconSz);
+            ctx.imageSmoothingEnabled = true;
+          }
+          if (nw >= 54 && nh >= 18) {
+            ctx.fillStyle = '#e2e8f0';
+            ctx.font = '600 9px "Segoe UI", system-ui, sans-serif';
+            const textX = nx + stripeW + iconSz + 6;
+            const maxChars = Math.max(3, Math.floor((nx + nw - textX - 4) / 8));
+            const titleText = String(n.title || '').slice(0, maxChars);
+            ctx.fillText(titleText, textX, ny + Math.min(nh - 4, Math.max(11, nh * 0.58)));
+          }
+        }
+        ctx.restore();
+      }
+
+      // 5. Top HUD title bar
+      ctx.fillStyle = 'rgba(8, 13, 28, 0.86)';
+      ctx.fillRect(0, 0, W, TOP_HUD);
+      ctx.fillStyle = 'rgba(148, 163, 184, 0.22)';
+      ctx.fillRect(0, TOP_HUD - 1, W, 1);
+
+      ctx.fillStyle = '#38bdf8';
+      ctx.font = '700 12px "Segoe UI", system-ui, sans-serif';
+      ctx.fillText('A2A SWARM CANVAS · 空间演化回放', 14, 23);
+
+      const rightHud = `${modeLabels[state.layoutMode] || state.layoutMode} · ${total} 节点`;
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '500 11px "Segoe UI", system-ui, sans-serif';
+      const rightW = ctx.measureText(rightHud).width;
+      ctx.fillText(rightHud, W - rightW - 14, 23);
+
+      // 6. Bottom progress bar showing step/total · title
+      ctx.fillStyle = 'rgba(8, 13, 28, 0.88)';
+      ctx.fillRect(0, H - BOT_HUD, W, BOT_HUD);
+      ctx.fillStyle = 'rgba(148, 163, 184, 0.22)';
+      ctx.fillRect(0, H - BOT_HUD, W, 1);
+
+      const barX = 14;
+      const barY = H - BOT_HUD + 6;
+      const barW = W - 28;
+      const barH = 4;
+      ctx.fillStyle = 'rgba(51, 65, 85, 0.72)';
+      ctx.fillRect(barX, barY, barW, barH);
+      const progGrad = ctx.createLinearGradient(barX, barY, barX + barW, barY);
+      progGrad.addColorStop(0, '#38bdf8');
+      progGrad.addColorStop(1, '#fbbf24');
+      ctx.fillStyle = progGrad;
+      ctx.fillRect(barX, barY, Math.max(4, barW * (count / total)), barH);
+
+      const stepLabel = `${count}/${total} · ${latestNode ? latestNode.title.slice(0, 44) : ''}`;
+      ctx.fillStyle = '#e2e8f0';
+      ctx.font = '600 11px "Segoe UI", system-ui, sans-serif';
+      ctx.fillText(stepLabel, barX, H - 9);
+
+      const imgData = ctx.getImageData(0, 0, W, H);
+      frames.push({
+        imageData: imgData,
+        data: imgData.data,
+        rgba: imgData.data,
+        delayMs: fi === stepCounts.length - 1 ? 1400 : baseDelayMs,
+      });
+    }
+
+    const bytes = encodeAnimatedGif({ width: W, height: H, frames });
+    triggerGifDownload(bytes, 'antigravity-canvas-evolution.gif');
+    showToast(`已导出画布演化 GIF（${frames.length} 帧 · ${(bytes.length / 1024).toFixed(1)} KB）`, 'ok');
+  } catch (err) {
+    showToast(`导出 GIF 失败：${err?.message || err}`, 'err');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = origLabel; }
+  }
 }
 
 async function init() {

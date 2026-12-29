@@ -1,10 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import crypto from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { pathToFileURL, fileURLToPath } from 'node:url';
-import { listNativeSwarmSummaries } from './swarm-reader.mjs';
+import * as swarmReader from './swarm-reader.mjs';
 import { loadCanvasConfig, DEFAULT_TIERS, DEFAULT_DOMAINS, DEFAULT_KEYWORDS } from './config-loader.mjs';
 
 const __engineDir = path.dirname(fileURLToPath(import.meta.url));
@@ -89,11 +90,48 @@ const DEFAULT_CANVAS_STATE = {
 };
 
 const AUTO_EDGE_TTL_MS = 60 * 1000;
+const TRANSCRIPT_TAIL_MAX_BYTES = 96 * 1024;
+const ARTIFACT_FILE_RE = /\.(md|html|json|png|jpg|jpeg|svg|pdf|csv)$/i;
 let autoEdgeCache = { builtAt: 0, nodeHash: '', edges: [] };
+
+let lastBuiltGraphCache = {
+  storePath: '',
+  etag: '',
+  graph: null,
+  byId: new Map(),
+  builtAt: 0,
+};
+
+export function invalidateGraphCache() {
+  lastBuiltGraphCache = {
+    storePath: '',
+    etag: '',
+    graph: null,
+    byId: new Map(),
+    builtAt: 0,
+  };
+}
+
+function getDirMtime(dirPath) {
+  try {
+    return fs.statSync(dirPath).mtimeMs;
+  } catch {
+    return 0;
+  }
+}
+
+function statSignature(filePath) {
+  try {
+    const st = fs.statSync(filePath);
+    return `${st.ino}:${st.mtimeMs}:${st.size}`;
+  } catch {
+    return '';
+  }
+}
 
 function safeReadJson(filePath) {
   try {
-    if (!fs.existsSync(filePath)) return null;
+    if (!filePath || !fs.existsSync(filePath)) return null;
     const raw = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
     return JSON.parse(raw);
   } catch {
@@ -173,16 +211,52 @@ function normalizeState(raw) {
 
 export function createStateStore(dataDir) {
   const statePath = path.join(dataDir, 'canvas_state.json');
+  const stateCache = { mtimeMs: -1, size: -1, gen: 0, data: null };
   return {
     dataDir,
     statePath,
     load() {
-      return normalizeState(safeReadJson(statePath));
+      let st = null;
+      try { st = fs.statSync(statePath); } catch { st = null; }
+      const mtimeMs = st ? st.mtimeMs : -2;
+      const size = st ? st.size : 0;
+      if (stateCache.data && stateCache.mtimeMs === mtimeMs && stateCache.size === size) {
+        return structuredClone(stateCache.data);
+      }
+      const data = normalizeState(st ? safeReadJson(statePath) : null);
+      stateCache.mtimeMs = mtimeMs;
+      stateCache.size = size;
+      stateCache.data = data;
+      return structuredClone(data);
     },
     save(state) {
       const next = normalizeState({ ...state, updatedAt: new Date().toISOString() });
       atomicWriteJson(statePath, next);
+      stateCache.gen += 1;
+      try {
+        const st = fs.statSync(statePath);
+        stateCache.mtimeMs = st.mtimeMs;
+        stateCache.size = st.size;
+      } catch {
+        stateCache.mtimeMs = -1;
+        stateCache.size = -1;
+      }
+      stateCache.data = structuredClone(next);
+      invalidateGraphCache();
       return next;
+    },
+    getSignature() {
+      let mtimeMs = 0;
+      let size = 0;
+      try {
+        const st = fs.statSync(statePath);
+        mtimeMs = st.mtimeMs;
+        size = st.size;
+      } catch {
+        mtimeMs = 0;
+        size = 0;
+      }
+      return `${statePath}:${mtimeMs}:${size}:${stateCache.gen}`;
     },
   };
 }
@@ -206,6 +280,7 @@ async function callLsRpc(method, body, timeoutMs = 4500) {
   if (cfg.csrf) headers['x-antigravity-csrf-token'] = cfg.csrf;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  timer.unref?.();
   try {
     const resp = await fetch(`${cfg.baseUrl}/product.v1.ConversationService/${method}`, {
       method: 'POST',
@@ -229,65 +304,175 @@ async function callLsRpc(method, body, timeoutMs = 4500) {
   }
 }
 
-export async function fetchLsConversations() {
+const lsCache = {
+  ok: false,
+  conversations: [],
+  updatedAt: 0,
+  failUntil: 0,
+  epoch: 0,
+  error: '',
+  inflight: null,
+};
+
+async function doFetchLs(timeoutMs = 7000) {
   const all = [];
   let pageToken;
   for (let page = 0; page < 15; page++) {
     const body = { pageSize: 100, includeArchived: true };
     if (pageToken) body.pageToken = pageToken;
-    const res = await callLsRpc('ListConversations', body, 12000);
-    if (!res.ok) return { ok: false, conversations: [], error: res.error };
+    const res = await callLsRpc('ListConversations', body, timeoutMs);
+    if (!res.ok) {
+      const now = Date.now();
+      lsCache.failUntil = now + 25000;
+      lsCache.error = res.error || 'LS request failed';
+      if (!lsCache.conversations.length || (now - lsCache.updatedAt) > 60000) {
+        lsCache.ok = false;
+      }
+      return { ok: false, conversations: [], error: lsCache.error };
+    }
     if (Array.isArray(res.data?.conversations)) all.push(...res.data.conversations);
     if (!res.data?.nextPageToken) break;
     pageToken = res.data.nextPageToken;
   }
+  lsCache.ok = true;
+  lsCache.conversations = all;
+  lsCache.updatedAt = Date.now();
+  lsCache.failUntil = 0;
+  lsCache.error = '';
+  lsCache.epoch += 1;
+  invalidateGraphCache();
   return { ok: true, conversations: all };
 }
 
-export function readProjectsMeta() {
-  const map = new Map();
-  try {
-    if (!fs.existsSync(PROJECTS_DIR)) return map;
-    for (const file of fs.readdirSync(PROJECTS_DIR)) {
-      if (!file.endsWith('.json')) continue;
-      const obj = safeReadJson(path.join(PROJECTS_DIR, file));
-      if (!obj || !obj.id) continue;
-      map.set(obj.id, {
-        id: obj.id,
-        name: obj.name || obj.displayName || obj.id.slice(0, 8),
-        sidecar: Boolean(obj.sidecar || /^(android-cli-plugin|structural-biology|scientific-literature|swarm\/)/.test(String(obj.name || ''))),
-        isSystem: obj.id === 'outside-of-project' || obj.id === 'default-cli-project',
-      });
-    }
-  } catch {
-    // ignore
+function triggerBackgroundLsRefreshIfStale() {
+  if (!getLsConfig()) return;
+  const now = Date.now();
+  if (lsCache.inflight || now < lsCache.failUntil) return;
+  if (lsCache.updatedAt === 0 || (now - lsCache.updatedAt) >= 15000) {
+    lsCache.inflight = doFetchLs(7000).finally(() => { lsCache.inflight = null; });
   }
+}
+
+export async function fetchLsConversations({ forceRefresh = false } = {}) {
+  if (!getLsConfig()) {
+    return { ok: false, conversations: [], error: 'ANTIGRAVITY_LS_ADDRESS not set' };
+  }
+  if (forceRefresh === true) {
+    return doFetchLs(9000);
+  }
+  const now = Date.now();
+  if (lsCache.ok && lsCache.conversations.length > 0) {
+    if (now - lsCache.updatedAt < 15000) {
+      return { ok: true, conversations: lsCache.conversations, cached: true };
+    }
+    if (!lsCache.inflight && now >= lsCache.failUntil) {
+      lsCache.inflight = doFetchLs(7000).finally(() => { lsCache.inflight = null; });
+    }
+    return { ok: true, conversations: lsCache.conversations, stale: true };
+  }
+  if (lsCache.ok && lsCache.updatedAt > 0 && (now - lsCache.updatedAt) < 15000) {
+    return { ok: true, conversations: lsCache.conversations, cached: true };
+  }
+  if (now < lsCache.failUntil) {
+    return { ok: false, conversations: [], error: lsCache.error || 'LS cooldown' };
+  }
+  const p = lsCache.inflight || (lsCache.inflight = doFetchLs(7000).finally(() => { lsCache.inflight = null; }));
+  if (fs.existsSync(SUMMARIES_DB_PATH)) {
+    let t;
+    const race = Promise.race([
+      p,
+      new Promise((r) => {
+        t = setTimeout(() => r({ ok: false, conversations: [], error: 'LS cold SWR warming' }), 200);
+        t.unref?.();
+      }),
+    ]);
+    const res = await race;
+    clearTimeout(t);
+    return res;
+  }
+  return p;
+}
+
+let projectsMetaCache = { dirMtime: -1, map: new Map() };
+
+export function readProjectsMeta() {
+  const dirMtime = getDirMtime(PROJECTS_DIR);
+  if (dirMtime === projectsMetaCache.dirMtime) {
+    return projectsMetaCache.map;
+  }
+  const map = new Map();
+  if (dirMtime > 0) {
+    try {
+      for (const file of fs.readdirSync(PROJECTS_DIR)) {
+        if (!file.endsWith('.json')) continue;
+        const obj = safeReadJson(path.join(PROJECTS_DIR, file));
+        if (!obj || !obj.id) continue;
+        map.set(obj.id, {
+          id: obj.id,
+          name: obj.name || obj.displayName || obj.id.slice(0, 8),
+          sidecar: Boolean(obj.sidecar || /^(android-cli-plugin|structural-biology|scientific-literature|swarm\/)/.test(String(obj.name || ''))),
+          isSystem: obj.id === 'outside-of-project' || obj.id === 'default-cli-project',
+        });
+      }
+    } catch {
+      // ignore
+    }
+  }
+  projectsMetaCache = { dirMtime, map };
   return map;
 }
 
+let annotationsCache = { dirMtime: -1, fileMeta: new Map(), map: new Map() };
+
 function readAnnotationsMap() {
-  const map = new Map();
-  try {
-    if (!fs.existsSync(ANNOTATIONS_DIR)) return map;
-    for (const file of fs.readdirSync(ANNOTATIONS_DIR)) {
-      if (!file.endsWith('.pbtxt')) continue;
-      const id = file.slice(0, -'.pbtxt'.length);
-      try {
-        const content = fs.readFileSync(path.join(ANNOTATIONS_DIR, file), 'utf8');
-        const secMatch = content.match(/seconds:\s*(\d+)/);
-        if (secMatch) map.set(id, new Date(Number(secMatch[1]) * 1000).toISOString());
-      } catch {
-        // ignore
-      }
-    }
-  } catch {
-    // ignore
+  const dirMtime = getDirMtime(ANNOTATIONS_DIR);
+  if (dirMtime === annotationsCache.dirMtime) {
+    return annotationsCache.map;
   }
-  return map;
+  const nextMap = new Map();
+  const nextFileMeta = new Map();
+  if (dirMtime > 0) {
+    try {
+      for (const file of fs.readdirSync(ANNOTATIONS_DIR)) {
+        if (!file.endsWith('.pbtxt')) continue;
+        const id = file.slice(0, -'.pbtxt'.length);
+        const fp = path.join(ANNOTATIONS_DIR, file);
+        try {
+          const st = fs.statSync(fp);
+          const prev = annotationsCache.fileMeta.get(file);
+          if (prev && prev.mtimeMs === st.mtimeMs) {
+            nextFileMeta.set(file, prev);
+            if (prev.iso) nextMap.set(id, prev.iso);
+            continue;
+          }
+          const content = fs.readFileSync(fp, 'utf8');
+          const secMatch = content.match(/seconds:\s*(\d+)/);
+          const iso = secMatch ? new Date(Number(secMatch[1]) * 1000).toISOString() : '';
+          nextFileMeta.set(file, { mtimeMs: st.mtimeMs, iso });
+          if (iso) nextMap.set(id, iso);
+        } catch {
+          // ignore
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+  annotationsCache = { dirMtime, fileMeta: nextFileMeta, map: nextMap };
+  return nextMap;
 }
+
+let catalogFallbackCache = { fp: '', mtimeMs: -1, size: -1, result: null };
 
 function readCatalogFallback() {
   for (const fp of [LIVE_INDEX_PATH, CATALOG_FALLBACK_PATH]) {
+    if (!fp) continue;
+    let st = null;
+    try { st = fs.statSync(fp); } catch { st = null; }
+    if (!st) continue;
+    if (catalogFallbackCache.fp === fp && catalogFallbackCache.mtimeMs === st.mtimeMs && catalogFallbackCache.size === st.size) {
+      return catalogFallbackCache.result;
+    }
     const data = safeReadJson(fp);
     if (!data) continue;
     const items = Array.isArray(data)
@@ -303,19 +488,108 @@ function readCatalogFallback() {
       const id = item.id || item.conversationId;
       if (id) byId.set(id, item);
     }
-    return { path: fp, items, byId };
+    const result = { path: fp, items, byId };
+    catalogFallbackCache = { fp, mtimeMs: st.mtimeMs, size: st.size, result };
+    return result;
   }
   return null;
 }
 
-async function openSummariesDbReadOnly() {
-  if (!fs.existsSync(SUMMARIES_DB_PATH)) return null;
-  const sqlite = await import('node:sqlite');
-  return new sqlite.DatabaseSync(SUMMARIES_DB_PATH, { readOnly: true });
+let sqliteModulePromise = null;
+let sharedSummariesDb = null;
+let sharedSummariesDbIno = -1;
+let stmtAllSummaries = null;
+let stmtFtsOne = null;
+let stmtFtsBulk = null;
+let stmtChildByParent = null;
+let stmtFtsDetail = null;
+let sqlGraphCache = { sig: '', data: null };
+const ftsEntryCache = new Map();
+
+function closeSharedSummariesDb() {
+  try { sharedSummariesDb?.close(); } catch { /* ignore */ }
+  sharedSummariesDb = null;
+  sharedSummariesDbIno = -1;
+  stmtAllSummaries = null;
+  stmtFtsOne = null;
+  stmtFtsBulk = null;
+  stmtChildByParent = null;
+  stmtFtsDetail = null;
+}
+
+function getDbSignature() {
+  const mainSig = statSignature(SUMMARIES_DB_PATH);
+  if (!mainSig) return '';
+  const walSig = statSignature(`${SUMMARIES_DB_PATH}-wal`);
+  return `${mainSig}|${walSig}`;
+}
+
+async function getSharedSummariesDb() {
+  let st = null;
+  try { st = fs.statSync(SUMMARIES_DB_PATH); } catch { st = null; }
+  if (!st) {
+    closeSharedSummariesDb();
+    return null;
+  }
+  if (sharedSummariesDb && sharedSummariesDbIno === st.ino) {
+    return sharedSummariesDb;
+  }
+  closeSharedSummariesDb();
+  if (!sqliteModulePromise) sqliteModulePromise = import('node:sqlite');
+  const sqlite = await sqliteModulePromise;
+  const db = new sqlite.DatabaseSync(SUMMARIES_DB_PATH, { readOnly: true });
+  sharedSummariesDb = db;
+  sharedSummariesDbIno = st.ino;
+  stmtAllSummaries = db.prepare(`
+    SELECT conversation_id, title, preview, project_id, last_modified_time,
+           step_count, nesting_depth, status, parent_conversation_id, group_id, not_fully_idle
+    FROM conversation_summaries
+  `);
+  stmtChildByParent = db.prepare(`
+    SELECT conversation_id, title, preview, agent_name, step_count, last_modified_time, status
+    FROM conversation_summaries
+    WHERE parent_conversation_id = ?
+    ORDER BY last_modified_time DESC
+    LIMIT 24
+  `);
+  try {
+    stmtFtsOne = db.prepare(`
+      SELECT title, project,
+             substr(user_body, 1, 1400) AS u_head,
+             substr(agent_body, 1, 1800) AS a_head
+      FROM conversations_fts
+      WHERE conversation_id = ?
+      ORDER BY chunk_index ASC
+      LIMIT 3
+    `);
+    stmtFtsBulk = db.prepare(`
+      SELECT conversation_id, title, project,
+             substr(user_body, 1, 1400) AS u_head,
+             substr(agent_body, 1, 1800) AS a_head
+      FROM conversations_fts
+      ORDER BY conversation_id, chunk_index ASC
+    `);
+    stmtFtsDetail = db.prepare(`
+      SELECT chunk_index, substr(user_body, 1, 700) AS u, substr(agent_body, 1, 900) AS a
+      FROM conversations_fts
+      WHERE conversation_id = ?
+      ORDER BY chunk_index ASC
+      LIMIT 6
+    `);
+  } catch {
+    stmtFtsOne = null;
+    stmtFtsBulk = null;
+    stmtFtsDetail = null;
+  }
+  return sharedSummariesDb;
 }
 
 async function readSqliteGraphData() {
-  const out = {
+  const sig = getDbSignature();
+  if (sig && sig === sqlGraphCache.sig && sqlGraphCache.data) {
+    return sqlGraphCache.data;
+  }
+  const emptyOut = {
     ok: false,
     dbTotal: 0,
     dbTopLevel: 0,
@@ -324,121 +598,225 @@ async function readSqliteGraphData() {
     parentById: new Map(),
     ftsByConv: new Map(),
   };
-  let db = null;
-  try {
-    db = await openSummariesDbReadOnly();
-    if (!db) return out;
-    out.dbTotal = Number(db.prepare('SELECT COUNT(*) AS c FROM conversation_summaries').get()?.c || 0);
-    out.dbTopLevel = Number(db.prepare('SELECT COUNT(*) AS c FROM conversation_summaries WHERE nesting_depth = 0').get()?.c || 0);
-
-    const rows = db.prepare(`
-      SELECT conversation_id, title, preview, project_id, last_modified_time,
-             step_count, nesting_depth, status, parent_conversation_id, group_id, not_fully_idle
-      FROM conversation_summaries
-    `).all();
-
-    for (const r of rows) {
-      const id = r.conversation_id;
-      if (r.parent_conversation_id) {
-        out.parentById.set(id, r.parent_conversation_id);
-        out.childCountByParent.set(
-          r.parent_conversation_id,
-          (out.childCountByParent.get(r.parent_conversation_id) || 0) + 1
-        );
-      }
-      if (Number(r.nesting_depth || 0) === 0) {
-        out.rows.set(id, {
-          id,
-          title: r.title || '',
-          preview: r.preview || '',
-          projectId: r.project_id || '',
-          lastModifiedTime: r.last_modified_time || '',
-          stepCount: Number(r.step_count || 0),
-          status: r.status || '',
-          parentConversationId: r.parent_conversation_id || '',
-          groupId: r.group_id || '',
-          notFullyIdle: Boolean(r.not_fully_idle),
-        });
-      }
-    }
-
-    const ftsRows = db.prepare(`
-      SELECT conversation_id, title, project,
-             substr(user_body, 1, 1400) AS u_head,
-             substr(agent_body, 1, 1800) AS a_head
-      FROM conversations_fts
-      ORDER BY conversation_id, chunk_index ASC
-    `).all();
-    for (const fr of ftsRows) {
-      const prev = out.ftsByConv.get(fr.conversation_id);
-      if (!prev) {
-        out.ftsByConv.set(fr.conversation_id, {
-          title: fr.title || '',
-          project: fr.project || '',
-          uHead: fr.u_head || '',
-          aHead: fr.a_head || '',
-          chunks: 1,
-        });
-      } else if (prev.chunks < 3) {
-        prev.uHead = `${prev.uHead}\n${(fr.u_head || '').slice(0, 600)}`.slice(0, 2600);
-        prev.aHead = `${prev.aHead}\n${(fr.a_head || '').slice(0, 700)}`.slice(0, 3200);
-        prev.chunks += 1;
-      }
-    }
-    out.ok = true;
-  } catch {
-    // Graceful fallback
-  } finally {
-    try { db?.close(); } catch { /* ignore */ }
+  if (!sig) {
+    closeSharedSummariesDb();
+    sqlGraphCache = { sig: '', data: null };
+    return emptyOut;
   }
-  return out;
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const db = await getSharedSummariesDb();
+      if (!db || !stmtAllSummaries) return emptyOut;
+      const rows = stmtAllSummaries.all();
+      const out = {
+        ok: true,
+        dbTotal: rows.length,
+        dbTopLevel: 0,
+        rows: new Map(),
+        childCountByParent: new Map(),
+        parentById: new Map(),
+        ftsByConv: new Map(),
+      };
+      const activeTopIds = new Set();
+      const dirtyTopModTimes = new Map();
+
+      for (const r of rows) {
+        const id = r.conversation_id;
+        if (r.parent_conversation_id) {
+          out.parentById.set(id, r.parent_conversation_id);
+          out.childCountByParent.set(
+            r.parent_conversation_id,
+            (out.childCountByParent.get(r.parent_conversation_id) || 0) + 1
+          );
+        }
+        if (Number(r.nesting_depth || 0) === 0) {
+          out.dbTopLevel += 1;
+          activeTopIds.add(id);
+          const modTime = String(r.last_modified_time || '');
+          out.rows.set(id, {
+            id,
+            title: r.title || '',
+            preview: r.preview || '',
+            projectId: r.project_id || '',
+            lastModifiedTime: modTime,
+            stepCount: Number(r.step_count || 0),
+            status: r.status || '',
+            parentConversationId: r.parent_conversation_id || '',
+            groupId: r.group_id || '',
+            notFullyIdle: Boolean(r.not_fully_idle),
+          });
+          const cachedFts = ftsEntryCache.get(id);
+          if (cachedFts && cachedFts.modTime === modTime) {
+            if (cachedFts.data) out.ftsByConv.set(id, cachedFts.data);
+          } else {
+            dirtyTopModTimes.set(id, modTime);
+          }
+        }
+      }
+
+      if (dirtyTopModTimes.size > 3 && stmtFtsBulk) {
+        const bulkAgg = new Map();
+        for (const fr of stmtFtsBulk.all()) {
+          const cid = fr.conversation_id;
+          if (!dirtyTopModTimes.has(cid)) continue;
+          const prev = bulkAgg.get(cid);
+          if (!prev) {
+            bulkAgg.set(cid, {
+              title: fr.title || '',
+              project: fr.project || '',
+              uHead: fr.u_head || '',
+              aHead: fr.a_head || '',
+              chunks: 1,
+            });
+          } else if (prev.chunks < 3) {
+            prev.uHead = `${prev.uHead}\n${(fr.u_head || '').slice(0, 600)}`.slice(0, 2600);
+            prev.aHead = `${prev.aHead}\n${(fr.a_head || '').slice(0, 700)}`.slice(0, 3200);
+            prev.chunks += 1;
+          }
+        }
+        for (const [cid, modTime] of dirtyTopModTimes.entries()) {
+          const agg = bulkAgg.get(cid) || null;
+          ftsEntryCache.set(cid, { modTime, data: agg });
+          if (agg) out.ftsByConv.set(cid, agg);
+        }
+      } else if (dirtyTopModTimes.size > 0 && stmtFtsOne) {
+        for (const [cid, modTime] of dirtyTopModTimes.entries()) {
+          const ftsRows = stmtFtsOne.all(cid);
+          let agg = null;
+          for (const fr of ftsRows) {
+            if (!agg) {
+              agg = {
+                title: fr.title || '',
+                project: fr.project || '',
+                uHead: fr.u_head || '',
+                aHead: fr.a_head || '',
+                chunks: 1,
+              };
+            } else if (agg.chunks < 3) {
+              agg.uHead = `${agg.uHead}\n${(fr.u_head || '').slice(0, 600)}`.slice(0, 2600);
+              agg.aHead = `${agg.aHead}\n${(fr.a_head || '').slice(0, 700)}`.slice(0, 3200);
+              agg.chunks += 1;
+            }
+          }
+          ftsEntryCache.set(cid, { modTime, data: agg });
+          if (agg) out.ftsByConv.set(cid, agg);
+        }
+      }
+
+      if (ftsEntryCache.size > activeTopIds.size + 64) {
+        for (const key of ftsEntryCache.keys()) {
+          if (!activeTopIds.has(key)) ftsEntryCache.delete(key);
+        }
+      }
+
+      sqlGraphCache = { sig, data: out };
+      return out;
+    } catch {
+      closeSharedSummariesDb();
+      if (attempt === 1) return emptyOut;
+    }
+  }
+  return emptyOut;
+}
+
+const diskCache = {
+  convDirMtime: -1,
+  brainDirMtime: -1,
+  checkedAt: 0,
+  stats: { conversationFiles: 0, totalDiskMB: 0, brainDirs: 0 },
+  sizeKBById: new Map(),
+};
+
+function readDiskStats() {
+  const now = Date.now();
+  const convDirMtime = getDirMtime(CONVERSATIONS_DIR);
+  const brainDirMtime = getDirMtime(BRAIN_DIR);
+  const convNeedsScan =
+    convDirMtime !== diskCache.convDirMtime ||
+    (now - diskCache.checkedAt) > 10000;
+  const brainNeedsScan =
+    brainDirMtime !== diskCache.brainDirMtime ||
+    (now - diskCache.checkedAt) > 10000;
+
+  if (!convNeedsScan && !brainNeedsScan) {
+    return diskCache.stats;
+  }
+
+  if (convNeedsScan) {
+    let conversationFiles = 0;
+    let totalBytes = 0;
+    const sizeKBById = new Map();
+    if (convDirMtime > 0) {
+      try {
+        for (const n of fs.readdirSync(CONVERSATIONS_DIR)) {
+          const m = n.match(/\.(db|pb|json|jsonl)$/i);
+          if (!m) continue;
+          conversationFiles += 1;
+          try {
+            const sz = fs.statSync(path.join(CONVERSATIONS_DIR, n)).size;
+            totalBytes += sz;
+            const id = n.slice(0, -m[0].length);
+            const kb = Math.round(sz / 1024);
+            const prev = sizeKBById.get(id) || 0;
+            if (kb >= prev) sizeKBById.set(id, kb);
+          } catch { /* ignore */ }
+        }
+      } catch { /* ignore */ }
+    }
+    diskCache.convDirMtime = convDirMtime;
+    diskCache.sizeKBById = sizeKBById;
+    diskCache.stats.conversationFiles = conversationFiles;
+    diskCache.stats.totalDiskMB = Number((totalBytes / 1048576).toFixed(2));
+  }
+
+  if (brainNeedsScan) {
+    let brainDirs = 0;
+    if (brainDirMtime > 0) {
+      try {
+        brainDirs = fs.readdirSync(BRAIN_DIR).length;
+      } catch { /* ignore */ }
+    }
+    diskCache.brainDirMtime = brainDirMtime;
+    diskCache.stats.brainDirs = brainDirs;
+  }
+
+  diskCache.checkedAt = now;
+  return diskCache.stats;
 }
 
 function getConversationFileSizeKB(conversationId) {
-  for (const ext of ['.db', '.pb']) {
-    const fp = path.join(CONVERSATIONS_DIR, `${conversationId}${ext}`);
-    try {
-      const st = fs.statSync(fp);
-      return Math.round(st.size / 1024);
-    } catch {
-      // try next
-    }
-  }
-  return 0;
+  if (diskCache.checkedAt === 0) readDiskStats();
+  return diskCache.sizeKBById.get(conversationId) || 0;
 }
+
+const artifactCountCache = new Map();
 
 function countArtifacts(conversationId) {
-  const dir = path.join(BRAIN_DIR, conversationId);
-  try {
-    if (!fs.existsSync(dir)) return 0;
-    let count = 0;
-    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (!ent.isFile()) continue;
-      if (/\.(md|html|json|png|jpg|jpeg|svg|pdf|csv)$/i.test(ent.name)) count += 1;
-    }
-    return count;
-  } catch {
-    return 0;
+  const now = Date.now();
+  const cached = artifactCountCache.get(conversationId);
+  if (cached && (now - cached.checkedAt) < 15000) {
+    return cached.count;
   }
-}
-
-function readDiskStats() {
-  let conversationFiles = 0;
-  let totalBytes = 0;
-  let brainDirs = 0;
-  try {
-    if (fs.existsSync(CONVERSATIONS_DIR)) {
-      for (const n of fs.readdirSync(CONVERSATIONS_DIR)) {
-        if (!n.endsWith('.db') && !n.endsWith('.pb')) continue;
-        conversationFiles += 1;
-        try { totalBytes += fs.statSync(path.join(CONVERSATIONS_DIR, n)).size; } catch { /* ignore */ }
+  const dir = path.join(BRAIN_DIR, conversationId);
+  const brainMtimeMs = getDirMtime(dir);
+  if (cached && cached.brainMtimeMs === brainMtimeMs) {
+    cached.checkedAt = now;
+    return cached.count;
+  }
+  let count = 0;
+  if (brainMtimeMs > 0) {
+    try {
+      for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (!ent.isFile()) continue;
+        if (ARTIFACT_FILE_RE.test(ent.name)) count += 1;
       }
+    } catch {
+      count = 0;
     }
-  } catch { /* ignore */ }
-  try {
-    if (fs.existsSync(BRAIN_DIR)) brainDirs = fs.readdirSync(BRAIN_DIR).length;
-  } catch { /* ignore */ }
-  return { conversationFiles, totalDiskMB: Number((totalBytes / 1048576).toFixed(2)), brainDirs };
+  }
+  artifactCountCache.set(conversationId, { brainMtimeMs, count, checkedAt: now });
+  return count;
 }
 
 function readCachedLiveWatermark(state) {
@@ -740,9 +1118,37 @@ function classifyExecSpace({ runState, notFullyIdle, archived, updateTime }) {
   return 'idle';
 }
 
-export async function buildGraphPayload(store, { forceRefresh = false } = {}) {
+function computeGraphEtag(store) {
+  const storeSig = typeof store?.getSignature === 'function' ? store.getSignature() : String(store?.statePath || '');
+  const dbSig = getDbSignature();
+  const annMtime = getDirMtime(ANNOTATIONS_DIR);
+  const projMtime = getDirMtime(PROJECTS_DIR);
+  const swarmSig = typeof swarmReader.getSwarmQuickSignature === 'function'
+    ? swarmReader.getSwarmQuickSignature()
+    : '';
+  const raw = [storeSig, dbSig, annMtime, projMtime, lsCache.epoch, swarmSig].join('|');
+  return `g7_${crypto.createHash('sha1').update(raw).digest('hex').slice(0, 14)}`;
+}
+
+export async function buildGraphPayload(store, { forceRefresh = false, ifNoneMatch = '', etag = '' } = {}) {
+  const clientEtag = String(ifNoneMatch || etag || '').trim();
+  const currentEtag = computeGraphEtag(store);
+
+  if (
+    !forceRefresh &&
+    lastBuiltGraphCache.graph &&
+    lastBuiltGraphCache.storePath === store.statePath &&
+    lastBuiltGraphCache.etag === currentEtag
+  ) {
+    triggerBackgroundLsRefreshIfStale();
+    if (clientEtag && clientEtag === currentEtag) {
+      return { ok: true, unchanged: true, etag: currentEtag, syncedAt: new Date().toISOString() };
+    }
+    return lastBuiltGraphCache.graph;
+  }
+
   const state = store.load();
-  const [lsRes, sqlRes] = await Promise.all([fetchLsConversations(), readSqliteGraphData()]);
+  const [lsRes, sqlRes] = await Promise.all([fetchLsConversations({ forceRefresh }), readSqliteGraphData()]);
   const projectsMeta = readProjectsMeta();
   const annotationsMap = readAnnotationsMap();
   const catalog = readCatalogFallback();
@@ -835,7 +1241,9 @@ export async function buildGraphPayload(store, { forceRefresh = false } = {}) {
     }
   }
 
-  const nativeSwarms = listNativeSwarmSummaries();
+  const nativeSwarms = typeof swarmReader.listNativeSwarmSummaries === 'function'
+    ? swarmReader.listNativeSwarmSummaries()
+    : [];
   const swarmByCoordId = new Map(nativeSwarms.map((s) => [s.swarmId, s]));
   const stewardIdSet = new Set((state.stewardRuns || []).map((r) => r.conversationId));
   const nodes = [];
@@ -927,6 +1335,10 @@ export async function buildGraphPayload(store, { forceRefresh = false } = {}) {
         memberCount: sw.memberCount,
         postCount: sw.postCount,
         workingCount: sw.workingCount,
+        attentionCount: Number(sw.attentionCount || 0),
+        topAttentionKind: sw.topAttentionKind || '',
+        headline: sw.headline || '',
+        channelCount: Number(sw.channelCount || 1),
       } : null,
       stepCount: r.stepCount || 0,
       fileSizeKB,
@@ -1020,9 +1432,11 @@ export async function buildGraphPayload(store, { forceRefresh = false } = {}) {
   });
 
   const snapshot = state.sidebarHideSnapshot || safeReadJson(SIDEBAR_BACKUP_PATH);
+  const finalEtag = computeGraphEtag(store);
 
-  return {
+  const payload = {
     schemaVersion: 'a2a-canvas/2.0',
+    etag: finalEtag,
     dataSource,
     lsAvailable: lsRes.ok,
     lsError: lsRes.ok ? undefined : lsRes.error,
@@ -1093,14 +1507,44 @@ export async function buildGraphPayload(store, { forceRefresh = false } = {}) {
       snapshotCount: snapshot?.activeIdsBeforeHide?.length || 0,
     },
   };
+
+  lastBuiltGraphCache = {
+    storePath: store.statePath,
+    etag: finalEtag,
+    graph: payload,
+    byId: new Map(nodes.map((n) => [n.id, n])),
+    builtAt: Date.now(),
+  };
+
+  return payload;
 }
 
 function readTranscriptEntries(conversationId, maxEntries = 20) {
   const out = [];
   const tp = path.join(BRAIN_DIR, conversationId, '.system_generated', 'logs', 'transcript.jsonl');
+  let fd = null;
   try {
-    if (!fs.existsSync(tp)) return out;
-    const raw = fs.readFileSync(tp, 'utf8');
+    fd = fs.openSync(tp, 'r');
+    const st = fs.fstatSync(fd);
+    const totalSize = st.size;
+    if (totalSize <= 0) return out;
+
+    const readLen = Math.min(totalSize, TRANSCRIPT_TAIL_MAX_BYTES);
+    const offset = totalSize - readLen;
+    const buf = Buffer.allocUnsafe(readLen);
+    let totalRead = 0;
+    while (totalRead < readLen) {
+      const n = fs.readSync(fd, buf, totalRead, readLen - totalRead, offset + totalRead);
+      if (n <= 0) break;
+      totalRead += n;
+    }
+    let slice = buf.subarray(0, totalRead);
+    if (offset > 0) {
+      const nlIdx = slice.indexOf(0x0a);
+      if (nlIdx === -1) return out;
+      slice = slice.subarray(nlIdx + 1);
+    }
+    const raw = slice.toString('utf8');
     const lines = raw.split(/\r?\n/).filter(Boolean);
     const tail = lines.slice(-Math.min(lines.length, 160));
     for (const line of tail) {
@@ -1128,58 +1572,62 @@ function readTranscriptEntries(conversationId, maxEntries = 20) {
     }
   } catch {
     // ignore
+  } finally {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch { /* ignore */ }
+    }
   }
   return out.slice(-maxEntries);
 }
 
 export async function getNodeDetail(store, conversationId) {
-  const graph = await buildGraphPayload(store);
-  const node = graph.nodes.find((n) => n.id === conversationId || n.id.startsWith(conversationId));
+  const useCached =
+    lastBuiltGraphCache.graph &&
+    lastBuiltGraphCache.storePath === store.statePath &&
+    (Date.now() - lastBuiltGraphCache.builtAt) < 30000;
+  const graph = useCached ? lastBuiltGraphCache.graph : await buildGraphPayload(store);
+  const nodeById = (lastBuiltGraphCache.graph === graph && lastBuiltGraphCache.byId?.size)
+    ? lastBuiltGraphCache.byId
+    : new Map(graph.nodes.map((n) => [n.id, n]));
+  const node = nodeById.get(conversationId) || graph.nodes.find((n) => n.id.startsWith(conversationId));
   if (!node) return { ok: false, error: `Conversation not found: ${conversationId}` };
 
   const excerpts = [];
   const children = [];
-  let db = null;
-  try {
-    db = await openSummariesDbReadOnly();
-    if (db) {
-      const ftsRows = db.prepare(`
-        SELECT chunk_index, substr(user_body, 1, 700) AS u, substr(agent_body, 1, 900) AS a
-        FROM conversations_fts
-        WHERE conversation_id = ?
-        ORDER BY chunk_index ASC
-        LIMIT 6
-      `).all(node.id);
-      for (const r of ftsRows) {
-        excerpts.push({
-          chunkIndex: Number(r.chunk_index || 0),
-          user: truncateText(r.u || '', 360),
-          agent: truncateText(r.a || '', 480),
-        });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const db = await getSharedSummariesDb();
+      if (!db) break;
+      if (stmtFtsDetail) {
+        const ftsRows = stmtFtsDetail.all(node.id);
+        for (const r of ftsRows) {
+          excerpts.push({
+            chunkIndex: Number(r.chunk_index || 0),
+            user: truncateText(r.u || '', 360),
+            agent: truncateText(r.a || '', 480),
+          });
+        }
       }
-      const childRows = db.prepare(`
-        SELECT conversation_id, title, preview, agent_name, step_count, last_modified_time, status
-        FROM conversation_summaries
-        WHERE parent_conversation_id = ?
-        ORDER BY last_modified_time DESC
-        LIMIT 24
-      `).all(node.id);
-      for (const c of childRows) {
-        children.push({
-          id: c.conversation_id,
-          shortId: c.conversation_id.slice(0, 8),
-          title: truncateText(c.title || c.preview || c.agent_name || 'Sub-agent', 64),
-          agentName: c.agent_name || 'subagent',
-          stepCount: Number(c.step_count || 0),
-          updateTime: normalizeTimestamp(c.last_modified_time),
-          status: c.status || '',
-        });
+      if (stmtChildByParent) {
+        const childRows = stmtChildByParent.all(node.id);
+        for (const c of childRows) {
+          children.push({
+            id: c.conversation_id,
+            shortId: c.conversation_id.slice(0, 8),
+            title: truncateText(c.title || c.preview || c.agent_name || 'Sub-agent', 64),
+            agentName: c.agent_name || 'subagent',
+            stepCount: Number(c.step_count || 0),
+            updateTime: normalizeTimestamp(c.last_modified_time),
+            status: c.status || '',
+          });
+        }
       }
+      break;
+    } catch {
+      excerpts.length = 0;
+      children.length = 0;
+      closeSharedSummariesDb();
     }
-  } catch {
-    // ignore
-  } finally {
-    try { db?.close(); } catch { /* ignore */ }
   }
 
   let transcript = readTranscriptEntries(node.id, 18);
@@ -1197,7 +1645,7 @@ export async function getNodeDetail(store, conversationId) {
     if (fs.existsSync(brainDir)) {
       for (const ent of fs.readdirSync(brainDir, { withFileTypes: true })) {
         if (!ent.isFile()) continue;
-        if (!/\.(md|html|json|png|jpg|jpeg|svg|pdf|csv)$/i.test(ent.name)) continue;
+        if (!ARTIFACT_FILE_RE.test(ent.name)) continue;
         const fullPath = path.join(brainDir, ent.name);
         const st = fs.statSync(fullPath);
         artifacts.push({
@@ -1215,7 +1663,6 @@ export async function getNodeDetail(store, conversationId) {
 
   const incoming = [];
   const outgoing = [];
-  const nodeById = new Map(graph.nodes.map((n) => [n.id, n]));
   for (const e of graph.edges) {
     if (e.target === node.id) {
       const peer = nodeById.get(e.source);
@@ -1485,6 +1932,9 @@ export async function spawnConversationFromNodes(store, {
   if (pinned) {
     await callLsRpc('UpdateConversation', { conversationId: newId, annotations: { title: cleanTitle, pinned: true, tags } }, 4500).catch(() => {});
   }
+  if (!lsCache.inflight && getLsConfig()) {
+    lsCache.inflight = doFetchLs(2200).finally(() => { lsCache.inflight = null; });
+  }
 
   return {
     ok: true,
@@ -1597,6 +2047,9 @@ export async function dispatchSwarmSteward(store, { taskType = 'auto_wire', mode
   };
   state.stewardRuns = [run, ...(state.stewardRuns || []).filter((r) => r.conversationId !== newId)].slice(0, 15);
   store.save(state);
+  if (!lsCache.inflight && getLsConfig()) {
+    lsCache.inflight = doFetchLs(2200).finally(() => { lsCache.inflight = null; });
+  }
 
   return {
     ok: true,
@@ -1643,6 +2096,11 @@ export async function updateLsNodeMeta(store, conversationId, patch) {
   }
   const upd = await callLsRpc('UpdateConversation', { conversationId, annotations: nextAnn }, 4500);
   if (!upd.ok) return { ok: true, lsSynced: false, error: upd.error, override: prev };
+  if (found) {
+    found.annotations = nextAnn;
+    lsCache.epoch += 1;
+    invalidateGraphCache();
+  }
   return { ok: true, lsSynced: true, override: prev };
 }
 
@@ -1708,8 +2166,16 @@ export async function hideSidebarConversations(store, { keepPinned = true, dryRu
   for (const conv of targets) {
     const ann = { ...(conv.annotations || {}), archived: true };
     const upd = await callLsRpc('UpdateConversation', { conversationId: conv.id, annotations: ann }, 4500);
-    if (upd.ok) archivedOk += 1;
-    else failures.push({ id: conv.id.slice(0, 8), error: upd.error });
+    if (upd.ok) {
+      conv.annotations = ann;
+      archivedOk += 1;
+    } else {
+      failures.push({ id: conv.id.slice(0, 8), error: upd.error });
+    }
+  }
+  if (archivedOk > 0) {
+    lsCache.epoch += 1;
+    invalidateGraphCache();
   }
   return {
     ok: failures.length === 0,
@@ -1758,8 +2224,16 @@ export async function restoreSidebarConversations(store, { dryRun = false } = {}
     if (!conv) continue;
     const ann = { ...(conv.annotations || {}), archived: false };
     const upd = await callLsRpc('UpdateConversation', { conversationId: id, annotations: ann }, 4500);
-    if (upd.ok) restoredOk += 1;
-    else failures.push({ id: id.slice(0, 8), error: upd.error });
+    if (upd.ok) {
+      conv.annotations = ann;
+      restoredOk += 1;
+    } else {
+      failures.push({ id: id.slice(0, 8), error: upd.error });
+    }
+  }
+  if (restoredOk > 0) {
+    lsCache.epoch += 1;
+    invalidateGraphCache();
   }
   return {
     ok: failures.length === 0,
